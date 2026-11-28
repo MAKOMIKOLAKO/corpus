@@ -1,5 +1,3 @@
-"use client";
-
 interface WebSiteJsonLdProps {
   name?: string;
   url?: string;

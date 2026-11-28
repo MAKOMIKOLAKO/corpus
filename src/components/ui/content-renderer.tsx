@@ -13,6 +13,8 @@ interface ContentRendererProps {
 }
 
 const rehypeKatexOptions = { throwOnError: false, strict: false }
+const remarkPlugins = [remarkMath, remarkGfm]
+const rehypePlugins: NonNullable<React.ComponentProps<typeof ReactMarkdown>["rehypePlugins"]> = [[rehypeKatex, rehypeKatexOptions]]
 
 // Renders plain text with GFM markdown + LaTeX math ($inline$, $$block$$).
 // No rehype-raw, so raw HTML in the source is never executed. Publisher
@@ -22,8 +24,8 @@ export function ContentRenderer({ text, className, style }: ContentRendererProps
     return (
         <div className={cn("prose-content", className)} style={style}>
             <ReactMarkdown
-                remarkPlugins={[remarkMath, remarkGfm]}
-                rehypePlugins={[[rehypeKatex, rehypeKatexOptions]]}
+                remarkPlugins={remarkPlugins}
+                rehypePlugins={rehypePlugins}
             >
                 {sanitizeJatsMarkup(text)}
             </ReactMarkdown>

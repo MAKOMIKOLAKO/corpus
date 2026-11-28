@@ -7,6 +7,8 @@ import { queueItemSchema } from '@/lib/validation';
 import { canAddEntry, getUserLimits } from '@/lib/plans';
 import { saveEntryForUser } from '@/lib/globalEntryService';
 
+export const dynamic = 'force-dynamic';
+
 const READING_STATUSES: ReadingStatus[] = ['UNREAD', 'READING', 'READ', 'DROPPED'];
 const CONTENT_TYPE_VALUES = [
   'PAPER',
@@ -47,12 +49,18 @@ export async function POST(request: NextRequest) {
     }
     const { inputType, input, payload } = parsed.data;
 
-    const activeCount = await prisma.queueItem.count({
-      where: {
-        userId,
-        status: { in: ['PENDING', 'PROCESSING'] },
-      },
-    });
+    const [activeCount, user] = await Promise.all([
+      prisma.queueItem.count({
+        where: {
+          userId,
+          status: { in: ['PENDING', 'PROCESSING'] },
+        },
+      }),
+      prisma.user.findUnique({
+        where: { id: userId },
+        select: { plan: true, entriesCount: true }
+      }),
+    ]);
 
     const position = activeCount + 1;
 
@@ -61,10 +69,6 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'payload is required for PAPER and BOOK' }, { status: 400 });
       }
 
-      const user = await prisma.user.findUnique({
-        where: { id: userId },
-        select: { plan: true, entriesCount: true }
-      });
       if (!user) {
         return NextResponse.json({ error: 'User not found' }, { status: 404 });
       }
@@ -142,6 +146,7 @@ export async function POST(request: NextRequest) {
       }
 
       const queueItem = await prisma.queueItem.create({
+        select: { id: true, status: true, position: true, inputType: true, input: true },
         data: {
           userId,
           status: 'COMPLETED',
@@ -172,10 +177,6 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Invalid inputType' }, { status: 400 });
     }
 
-    const user = await prisma.user.findUnique({
-      where: { id: userId },
-      select: { plan: true, entriesCount: true }
-    });
     if (!user) {
       return NextResponse.json({ error: 'User not found' }, { status: 404 });
     }
@@ -192,6 +193,7 @@ export async function POST(request: NextRequest) {
     const priority = limits.queuePriority === 'priority' ? 1 : 0;
 
     const queueItem = await prisma.queueItem.create({
+      select: { id: true, status: true, position: true, inputType: true, input: true },
       data: {
         userId,
         status: 'PENDING',
@@ -226,41 +228,41 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const recoveredCount = await recoverStaleQueueItems(userId);
-    if (recoveredCount > 0) {
-      triggerQueueProcessing(userId).catch(console.error);
-    }
+    await recoverStaleQueueItems(userId);
 
     const items = await prisma.queueItem.findMany({
       where: { userId },
       orderBy: { createdAt: 'desc' },
+      select: {
+        id: true,
+        status: true,
+        inputType: true,
+        input: true,
+        position: true,
+        entryId: true,
+        errorMessage: true,
+        createdAt: true,
+        startedAt: true,
+        completedAt: true,
+      },
     });
 
-    const processingCount = await prisma.queueItem.count({
-      where: { userId, status: 'PROCESSING' },
-    });
+    // Counts derived from the full (unpaginated) list instead of two extra COUNT queries.
+    let processingCount = 0;
+    let pendingCount = 0;
+    for (const item of items) {
+      if (item.status === 'PROCESSING') processingCount++;
+      else if (item.status === 'PENDING') pendingCount++;
+    }
 
-    const pendingCount = await prisma.queueItem.count({
-      where: { userId, status: 'PENDING' },
-    });
-
+    // Single trigger: stale recovery only frees the slot, so this also covers the
+    // post-recovery case without firing two concurrent processors.
     if (pendingCount > 0 && processingCount === 0) {
       triggerQueueProcessing(userId).catch(console.error);
     }
 
     return NextResponse.json({
-      items: items.map((item) => ({
-        id: item.id,
-        status: item.status,
-        inputType: item.inputType,
-        input: item.input,
-        position: item.position,
-        entryId: item.entryId,
-        errorMessage: item.errorMessage,
-        createdAt: item.createdAt,
-        startedAt: item.startedAt,
-        completedAt: item.completedAt,
-      })),
+      items,
       processingCount,
       pendingCount,
     });

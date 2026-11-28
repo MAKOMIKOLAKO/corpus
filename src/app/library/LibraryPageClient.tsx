@@ -1,14 +1,14 @@
 'use client';
 
-import React, { useState, useEffect, useTransition } from 'react';
+import React, { useState, useEffect, useMemo, useTransition } from 'react';
 import Link from 'next/link';
-import { Plan } from '@prisma/client';
-import { isPro } from '@/lib/plans';
+import type { Plan } from '@prisma/client';
 import LibraryBatchClient from '@/components/LibraryBatchClient';
 import EntryCard from '@/components/EntryCard';
 import { Suspense } from 'react';
-import { useLibrary } from '@/hooks/useLibrary';
+import { useLibrary, type LibraryInitialData } from '@/hooks/useLibrary';
 import { FlatEntry } from '@/types/entry';
+import { resolveLibraryFilters } from './libraryFilters';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { toast } from 'sonner';
 
@@ -36,6 +36,7 @@ interface LibraryPageClientProps {
   year?: string;
   topic?: string;
   sortBy?: string;
+  initialEntries?: LibraryInitialData;
 }
 
 export default function LibraryPageClient({
@@ -44,7 +45,8 @@ export default function LibraryPageClient({
   readingStatus,
   year,
   topic,
-  sortBy
+  sortBy,
+  initialEntries
 }: LibraryPageClientProps) {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -71,26 +73,25 @@ export default function LibraryPageClient({
 
   // Debounced search
   useEffect(() => {
+    if (searchInput === (search || searchParams?.get('search') || '')) return;
     const t = setTimeout(() => pushUrl({ search: searchInput }), 400);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchInput]);
 
-  const filters = {
-    q: search || searchParams?.get('q') || undefined,
-    readingStatus: readingStatus || searchParams?.get('readingStatus') || undefined,
-    year: year ? parseInt(year) : searchParams?.get('year') ? parseInt(searchParams.get('year')!) : undefined,
-    collectionId: searchParams?.get('collectionId') || undefined,
-    sortBy: sortBy === 'newest' ? 'createdAt' :
-      sortBy === 'oldest' ? 'createdAt' :
-        sortBy === 'title' ? 'title' :
-          sortBy === 'title-desc' ? 'title' :
-            sortBy === 'most-saved' ? 'saveCount' :
-              'createdAt',
-    sortOrder: sortBy === 'oldest' || sortBy === 'title-desc' ? 'asc' : 'desc'
-  };
+  const filters = resolveLibraryFilters({
+    search,
+    q: searchParams?.get('q'),
+    readingStatus: readingStatus || searchParams?.get('readingStatus'),
+    year: year || searchParams?.get('year'),
+    collectionId: searchParams?.get('collectionId'),
+    sortBy,
+  });
 
-  const { entries, total, loading, error, hasMore, loadMore, removeEntry, removeEntries, updateEntry, highlightDuplicate } = useLibrary(filters);
+  const { entries, total, loading: entriesLoading, error, hasMore, loadMore, removeEntry, removeEntries, updateEntry, highlightDuplicate } = useLibrary(filters, initialEntries);
+  const loading = entriesLoading || isPending;
+
+  const allEntryIds = useMemo(() => entries.map((entry) => entry.id), [entries]);
 
   const handleAddEntry = async (newEntry: FlatEntry) => {
     if (newEntry.isDuplicate) {
@@ -105,10 +106,12 @@ export default function LibraryPageClient({
   return (
     <LibraryBatchClient
       user={user}
-      allEntryIds={entries.map((entry) => entry.id)}
+      allEntryIds={allEntryIds}
       onBatchDelete={removeEntries}
     >
-      {({ isSelectionMode, selectedIds, toggleSelection }) => (
+      {({ isSelectionMode, selectedIds, toggleSelection }) => {
+        const selectedIdSet = new Set(selectedIds);
+        return (
         <div style={{ background: '#f0ede4', minHeight: '100%' }}>
           {/* Sticky filter bar */}
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 20px', height: '44px', borderBottom: '1px solid #e8e4d8', background: '#f0ede4', flexShrink: 0 }}>
@@ -229,7 +232,7 @@ export default function LibraryPageClient({
                       onDelete={removeEntry}
                       selectionMode={{
                         enabled: isSelectionMode,
-                        isSelected: selectedIds.includes(entry.id),
+                        isSelected: selectedIdSet.has(entry.id),
                         onToggle: toggleSelection,
                       }}
                     />
@@ -239,7 +242,7 @@ export default function LibraryPageClient({
                   <div style={{ display: 'flex', justifyContent: 'center', padding: '24px 0' }}>
                     <button
                       onClick={loadMore}
-                      disabled={loading}
+                      disabled={entriesLoading}
                       style={{
                         padding: '6px 20px',
                         border: '1px solid #e8e4d8',
@@ -247,11 +250,11 @@ export default function LibraryPageClient({
                         background: '#f7f4ee',
                         fontSize: '13px',
                         color: '#4a5e56',
-                        cursor: loading ? 'default' : 'pointer',
+                        cursor: entriesLoading ? 'default' : 'pointer',
                         fontFamily: 'system-ui, sans-serif',
                       }}
                     >
-                      {loading ? 'Loading…' : 'Load more'}
+                      {entriesLoading ? 'Loading…' : 'Load more'}
                     </button>
                   </div>
                 )}
@@ -285,7 +288,8 @@ export default function LibraryPageClient({
             </svg>
           </Link>
         </div>
-      )}
+        );
+      }}
     </LibraryBatchClient>
   );
 }

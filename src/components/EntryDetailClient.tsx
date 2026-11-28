@@ -1,11 +1,17 @@
 'use client';
 
 import { Fragment, useEffect, useRef, useState } from 'react';
+import dynamic from 'next/dynamic';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { ChevronLeft } from 'lucide-react';
 import { useEntry } from '@/hooks/useEntry';
-import SingleEntryCitationModal from '@/components/SingleEntryCitationModal';
-import { ContentRenderer } from '@/components/ui/content-renderer';
+import type { FlatEntry } from '@/types/entry';
+
+const SingleEntryCitationModal = dynamic(() => import('@/components/SingleEntryCitationModal'), { ssr: false });
+const ContentRenderer = dynamic(
+    () => import('@/components/ui/content-renderer').then((m) => m.ContentRenderer),
+    { ssr: false }
+);
 
 const formatDate = (dateString: string) => {
     const date = new Date(dateString);
@@ -32,15 +38,24 @@ const formatDate = (dateString: string) => {
 
 type EntryCollection = { collectionId: string; name: string; addedAt: string };
 
-export default function EntryDetailClient({ userEntryId }: { userEntryId: string }) {
+export default function EntryDetailClient({
+    userEntryId,
+    initialEntry,
+    abstract,
+}: {
+    userEntryId: string;
+    initialEntry?: FlatEntry | null;
+    abstract?: React.ReactNode;
+}) {
     const router = useRouter();
     const searchParams = useSearchParams();
-    const { entry, loading, error, updateReadingStatus, updateNote, deleteEntry } = useEntry(userEntryId);
+    const { entry, loading, error, updateReadingStatus, updateNote, deleteEntry } = useEntry(userEntryId, initialEntry);
 
     // Note state — a single free-text reminder of what the entry is about
     const [note, setNote] = useState('');
     const [noteStatus, setNoteStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
     const noteHydratedFor = useRef<string | null>(null);
+    const noteEdited = useRef(false);
     const noteSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     // Collections state
@@ -59,9 +74,10 @@ export default function EntryDetailClient({ userEntryId }: { userEntryId: string
     }, []);
 
     // Keep the displayed collection pills in sync with the entry's own collection membership
+    const serverCollections = entry?.collections;
     useEffect(() => {
-        if (entry) setEntryCollections(entry.collections || []);
-    }, [entry]);
+        if (serverCollections) setEntryCollections(serverCollections);
+    }, [serverCollections]);
 
     useEffect(() => {
         if (!toast) return;
@@ -69,10 +85,15 @@ export default function EntryDetailClient({ userEntryId }: { userEntryId: string
         return () => clearTimeout(t);
     }, [toast]);
 
-    // Hydrate the note box once per entry, without clobbering in-progress edits
+    // Hydrate the note box from the entry until the user starts editing it
     useEffect(() => {
-        if (!entry || noteHydratedFor.current === entry.id) return;
-        noteHydratedFor.current = entry.id;
+        if (!entry) return;
+        if (noteHydratedFor.current !== entry.id) {
+            noteHydratedFor.current = entry.id;
+            noteEdited.current = false;
+        } else if (noteEdited.current) {
+            return;
+        }
         setNote(entry.notes?.[0]?.text ?? '');
         setNoteStatus('idle');
     }, [entry]);
@@ -84,6 +105,7 @@ export default function EntryDetailClient({ userEntryId }: { userEntryId: string
     }, []);
 
     const handleNoteChange = (value: string) => {
+        noteEdited.current = true;
         setNote(value);
         setNoteStatus('saving');
         if (noteSaveTimer.current) clearTimeout(noteSaveTimer.current);
@@ -103,7 +125,7 @@ export default function EntryDetailClient({ userEntryId }: { userEntryId: string
             return;
         }
         const from = searchParams.get('from');
-        if (from) {
+        if (from && from.startsWith('/') && !from.startsWith('//') && !from.startsWith('/\\')) {
             router.push(from);
         } else {
             router.push('/library');
@@ -369,7 +391,9 @@ export default function EntryDetailClient({ userEntryId }: { userEntryId: string
                 {/* Abstract */}
                 <div className="mb-12">
                     <div className="text-[10px] uppercase tracking-[0.5px] text-[#7a8e86] mb-4">Abstract</div>
-                    {entry.abstract ? (
+                    {abstract ? (
+                        abstract
+                    ) : entry.abstract ? (
                         <ContentRenderer
                             text={entry.abstract}
                             className="font-serif text-base leading-[1.70] text-foreground"

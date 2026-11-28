@@ -12,7 +12,7 @@ import { Loader2, CheckCircle, XCircle, User, Edit2, Check, X, Eye, EyeOff, Flas
 import { RESEARCH_INTERESTS, INTEREST_CATEGORIES, getInterestsByCategory } from '@/lib/researchInterests';
 
 export default function AccountPage() {
-    const { data: session } = useSession();
+    const { data: session, update: updateSession } = useSession();
     const router = useRouter();
 
     const [profile, setProfile] = useState<{ username: string | null; bio: string | null; showSignals: boolean; name: string | null; institution?: any; hasPassword?: boolean } | null>(null);
@@ -129,9 +129,11 @@ export default function AccountPage() {
             });
             const data = await res.json();
             if (res.ok) {
-                setProfile(data);
+                // PATCH response omits hasPassword; keep it so the delete-account form still asks for the password
+                setProfile((prev) => ({ ...prev, ...data }));
                 setEditingProfile(false);
                 setProfileMsg({ type: 'success', text: 'Profile updated successfully.' });
+                void updateSession();
             } else {
                 setProfileMsg({ type: 'error', text: data.error || 'Failed to save profile' });
             }

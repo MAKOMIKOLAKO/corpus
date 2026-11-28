@@ -21,21 +21,35 @@ export async function GET(request: NextRequest) {
       return timedJson({ error: 'collectionId is required' }, startedAt, { status: 400 }, 'discover.get');
     }
 
-    const collectionEntries = await prisma.userEntryCollection.findMany({
-      where: {
-        collectionId,
-        userEntry: { userId },
-      },
-      select: {
-        userEntry: {
-          select: {
-            globalEntry: {
-              select: { title: true, abstract: true, authors: true },
+    const sortModeParam = request.nextUrl.searchParams.get('sortMode');
+    const explicitSortMode =
+      sortModeParam === 'relevance' || sortModeParam === 'recency' ? sortModeParam : null;
+
+    // Only hit the DB for the persisted preference when the client didn't
+    // already tell us the mode (e.g. first load before any client-side state exists).
+    const [collectionEntries, persistedPreference] = await Promise.all([
+      prisma.userEntryCollection.findMany({
+        where: {
+          collectionId,
+          userEntry: { userId },
+        },
+        select: {
+          userEntry: {
+            select: {
+              globalEntry: {
+                select: { title: true, abstract: true, authors: true },
+              },
             },
           },
         },
-      },
-    });
+      }),
+      explicitSortMode
+        ? null
+        : prisma.user.findUnique({
+            where: { id: userId },
+            select: { discoverSortMode: true },
+          }),
+    ]);
 
     if (collectionEntries.length < 2) {
       return timedJson({ error: 'not_enough_entries', papers: [] }, startedAt, undefined, 'discover.get');
@@ -57,41 +71,35 @@ export async function GET(request: NextRequest) {
     const keywords = extractKeywords(texts);
     const authors = extractAuthors(authorLists);
 
-    const sortModeParam = request.nextUrl.searchParams.get('sortMode');
-    let sortMode: 'relevance' | 'recency';
-    if (sortModeParam === 'relevance' || sortModeParam === 'recency') {
-      sortMode = sortModeParam;
-    } else {
-      // Only hit the DB for the persisted preference when the client didn't
-      // already tell us the mode (e.g. first load before any client-side state exists).
-      const user = await prisma.user.findUnique({
-        where: { id: userId },
-        select: { discoverSortMode: true },
-      });
-      sortMode = user?.discoverSortMode === 'recency' ? 'recency' : 'relevance';
-    }
+    const sortMode: 'relevance' | 'recency' =
+      explicitSortMode ??
+      (persistedPreference?.discoverSortMode === 'recency' ? 'recency' : 'relevance');
 
-    const arxivResults = await searchArxiv({ keywords, authors, sortMode });
-
-    const libraryEntries = await prisma.userEntry.findMany({
-      where: { userId },
-      select: {
-        globalEntry: {
-          select: { doi: true, url: true },
+    // The library lookup doesn't depend on arXiv, so it runs while the arXiv request is in flight.
+    const [arxivResults, libraryEntries] = await Promise.all([
+      searchArxiv({ keywords, authors, sortMode }),
+      prisma.userEntry.findMany({
+        where: { userId },
+        select: {
+          globalEntry: {
+            select: { doi: true, url: true },
+          },
         },
-      },
-    });
+      }),
+    ]);
 
+    // Newline-joined so each paper is one substring scan instead of one per identifier.
     const libraryIdentifiers = libraryEntries
       .flatMap((entry) => [entry.globalEntry?.doi, entry.globalEntry?.url])
-      .filter((value): value is string => !!value);
+      .filter((value): value is string => !!value)
+      .join('\n');
 
     // Exclude papers already in the user's library rather than just flagging them —
     // a discover feed shouldn't keep recommending what's already saved.
     const papers: (ArxivPaper & { alreadySaved: boolean })[] = arxivResults
       .map((paper) => ({
         ...paper,
-        alreadySaved: libraryIdentifiers.some((identifier) => identifier.includes(paper.arxivId)),
+        alreadySaved: libraryIdentifiers.includes(paper.arxivId),
       }))
       .filter((paper) => !paper.alreadySaved);
 

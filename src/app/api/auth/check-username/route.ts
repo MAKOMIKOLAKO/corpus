@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 
+export const dynamic = 'force-dynamic';
+
 const USERNAME_REGEX = /^[a-z0-9_]{3,20}$/;
 
 export async function GET(request: NextRequest) {

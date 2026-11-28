@@ -1,5 +1,3 @@
-"use client";
-
 interface OrganizationJsonLdProps {
   name?: string;
   url?: string;

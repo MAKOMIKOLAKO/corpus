@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { Prisma } from '@prisma/client';
-import prisma from '@/lib/prisma';
+import { prisma } from '@/lib/prismaWithRetry';
 import { getCurrentUserId } from '@/lib/session';
-import { canManageCollection } from '@/lib/collectionPermissions';
+import { canManageCollection, memberAccessSelect } from '@/lib/collectionPermissions';
 import { userEntryWithGlobal, flattenUserEntry } from '@/lib/entryQueries';
 
 export async function POST(
@@ -18,17 +18,29 @@ export async function POST(
       );
     }
 
-    // Check if UserEntry exists and belongs to user
-    const userEntry = await prisma.userEntry.findFirst({
-      where: {
-        id: params.entryId,
-        userId
-      },
-      select: {
-        id: true,
-        globalEntry: { select: { title: true } }
-      }
-    });
+    const [userEntry, collection] = await Promise.all([
+      prisma.userEntry.findFirst({
+        where: {
+          id: params.entryId,
+          userId
+        },
+        select: {
+          id: true,
+          globalEntry: { select: { title: true } }
+        }
+      }),
+      prisma.collection.findUnique({
+        where: { id: params.id },
+        select: {
+          userId: true,
+          name: true,
+          isShared: true,
+          isPublic: true,
+          publicSlug: true,
+          members: memberAccessSelect(userId),
+        }
+      }),
+    ]);
 
     if (!userEntry) {
       return NextResponse.json(
@@ -36,12 +48,6 @@ export async function POST(
         { status: 404 }
       );
     }
-
-    // Check if collection exists and user has access
-    const collection = await prisma.collection.findUnique({
-      where: { id: params.id },
-      include: { members: true }
-    });
 
     if (!collection) {
       return NextResponse.json(
@@ -131,18 +137,6 @@ export async function DELETE(
       );
     }
 
-    // Verify UserEntry belongs to user
-    const userEntry = await prisma.userEntry.findFirst({
-      where: { id: params.entryId, userId }
-    });
-
-    if (!userEntry) {
-      return NextResponse.json(
-        { error: 'Not found' },
-        { status: 404 }
-      );
-    }
-
     const link = await prisma.userEntryCollection.findUnique({
       where: {
         userEntryId_collectionId: {
@@ -150,9 +144,9 @@ export async function DELETE(
           collectionId: params.id,
         },
       },
-      include: {
-        userEntry: true,
-        collection: { include: { members: true } },
+      select: {
+        userEntry: { select: { userId: true } },
+        collection: { select: { userId: true, members: memberAccessSelect(userId) } },
       },
     });
 

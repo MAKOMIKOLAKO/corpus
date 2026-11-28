@@ -206,6 +206,28 @@ export const resetPasswordBodySchema = z.object({
   password: passwordSchema,
 });
 
+export const passwordChangeSchema = z
+  .object({
+    currentPassword: z.string().min(1, "Current password is required").max(128),
+    newPassword: passwordSchema,
+  })
+  .strict();
+
+export const timezoneUpdateSchema = z.object({
+  timezone: z
+    .string()
+    .min(1)
+    .max(100)
+    .refine((tz) => {
+      try {
+        Intl.DateTimeFormat(undefined, { timeZone: tz });
+        return true;
+      } catch {
+        return false;
+      }
+    }, "Invalid timezone"),
+});
+
 export const userProfilePatchSchema = z
   .object({
     username: usernameSchema,

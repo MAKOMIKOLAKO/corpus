@@ -3,6 +3,15 @@ import 'server-only';
 const FROM = process.env.EMAIL_FROM || 'onboarding@resend.dev';
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
 
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 async function getResendClient() {
   if (typeof window !== 'undefined') {
     throw new Error('Email sending is server-only');
@@ -35,7 +44,7 @@ export async function sendPasswordResetEmail(
                   border-radius: 8px;">
         <h1 style="font-size: 24px; margin-bottom: 8px;">Reset your password</h1>
         <p style="color: #9ca3af; margin-bottom: 32px;">
-          Hi ${name || 'there'}, we received a request to reset your
+          Hi ${escapeHtml(name || 'there')}, we received a request to reset your
           Corpus password. Click the button below to choose a new one.
         </p>
         <a href="${resetUrl}"
@@ -74,7 +83,7 @@ export async function sendVerificationEmail(
                   border-radius: 8px;">
         <h1 style="font-size: 24px; margin-bottom: 8px;">Verify your email</h1>
         <p style="color: #9ca3af; margin-bottom: 32px;">
-          Hi ${name || 'there'}, thanks for joining Corpus. Click below
+          Hi ${escapeHtml(name || 'there')}, thanks for joining Corpus. Click below
           to verify your email address and activate your account.
         </p>
         <a href="${verifyUrl}"

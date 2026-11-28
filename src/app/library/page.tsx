@@ -1,9 +1,11 @@
 import type { Metadata } from "next";
-import { Suspense } from 'react';
 import prisma from '@/lib/prisma';
 import LibraryPageWrapper from '@/components/LibraryPageWrapper';
 import LibraryPageClient from './LibraryPageClient';
 import { getCurrentUserId } from '@/lib/session';
+import { queryLibraryEntries } from '@/lib/libraryQuery';
+import { resolveLibraryFilters } from './libraryFilters';
+import type { FlatEntry } from '@/types/entry';
 
 export const metadata: Metadata = {
     robots: {
@@ -36,13 +38,31 @@ export default async function LibraryPage({
     const topic = typeof params.topic === 'string' ? params.topic : undefined;
     const sortBy = typeof params.sortBy === 'string' ? params.sortBy : 'newest';
 
-    const user = await prisma.user.findUnique({
-        where: { id: userId },
-        select: { plan: true, entriesCount: true, personalCollectionsCount: true }
+    const filters = resolveLibraryFilters({
+        search,
+        q: typeof params.q === 'string' ? params.q : undefined,
+        readingStatus,
+        year,
+        collectionId: typeof params.collectionId === 'string' ? params.collectionId : undefined,
+        sortBy,
     });
+
+    const [user, firstPage] = await Promise.all([
+        prisma.user.findUnique({
+            where: { id: userId },
+            select: { plan: true, entriesCount: true, personalCollectionsCount: true }
+        }),
+        queryLibraryEntries(userId, { ...filters, page: 1, limit: 20 }),
+    ]);
 
 
     if (!user) return null;
+
+    const initialEntries = {
+        entries: JSON.parse(JSON.stringify(firstPage.entries)) as FlatEntry[],
+        total: firstPage.total,
+        hasMore: firstPage.hasMore,
+    };
 
     return (
         <LibraryPageWrapper>
@@ -77,6 +97,7 @@ export default async function LibraryPage({
                         year={year}
                         topic={topic}
                         sortBy={sortBy}
+                        initialEntries={initialEntries}
                     />
                 </div>
             </div>

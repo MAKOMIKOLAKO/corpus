@@ -21,64 +21,15 @@ const PUBLIC_PAGE_EXACT = new Set([
 const PUBLIC_PAGE_PREFIXES = [
   "/reset-password/",
   "/verify-email/",
-  "/c/",
-  "/profile/",
 ];
 
-/** Single-segment paths that are public profile pages (not reserved app routes). */
-const RESERVED_ROOT_SEGMENTS = new Set([
-  "login",
-  "signup",
-  "library",
-  "add",
-  "feed",
-  "feeds",
-  "discover",
-  "alerts",
-  "notifications",
-  "workspace",
-  "pricing",
-  "privacy",
-  "admin",
-  "collections",
-  "connections",
-  "entries",
-  "account",
-  "setup-username",
-  "forgot-password",
-  "api",
-  "c",
-  "profile",
-  "verify-email",
-  "reset-password",
-  "research",
-  "_next",
-  "favicon.ico",
-]);
-
-function isPublicProfileUsernamePath(pathname: string): boolean {
-  if (pathname.includes(".") || pathname.split("/").length !== 2) return false;
-  const seg = pathname.slice(1);
-  if (!seg || seg.includes("/")) return false;
-  return !RESERVED_ROOT_SEGMENTS.has(seg.toLowerCase());
-}
-
 function isPublicApiPath(pathname: string): boolean {
-  if (pathname.startsWith("/api/auth/")) return true;
-  if (pathname.startsWith("/api/collections/public/")) return true;
-  if (pathname.startsWith("/api/profile/")) return true;
-  if (pathname === "/api/cron/smart-alerts") return true;
-  if (pathname === "/api/cron/research-ingest") return true;
-  if (pathname === "/api/cron/research-profiles") return true;
-  if (pathname === "/api/test-cron") return true;
-  return false;
+  return pathname.startsWith("/api/auth/");
 }
 
 function isPublicPagePath(pathname: string): boolean {
   if (PUBLIC_PAGE_EXACT.has(pathname)) return true;
-  if (PUBLIC_PAGE_PREFIXES.some((p) => pathname.startsWith(p))) return true;
-  if (isPublicProfileUsernamePath(pathname)) return true;
-  return false;
+  return PUBLIC_PAGE_PREFIXES.some((p) => pathname.startsWith(p));
 }
 
 function clientIp(req: NextRequest): string {
@@ -94,16 +45,6 @@ export default async function middleware(req: NextRequest) {
   const ip = clientIp(req);
 
   if (req.method === "OPTIONS" && pathname.startsWith("/api")) {
-    return NextResponse.next();
-  }
-
-  // Skip token parsing for cron job route - it uses Bearer token auth
-  if (
-    pathname === "/api/cron/smart-alerts" ||
-    pathname === "/api/cron/research-ingest" ||
-    pathname === "/api/cron/research-profiles"
-  ) {
-    // Check rate limit for cron if needed
     return NextResponse.next();
   }
 
@@ -144,13 +85,7 @@ export default async function middleware(req: NextRequest) {
       }
     }
 
-    if (
-      pathname !== "/api/cron/smart-alerts" &&
-      pathname !== "/api/cron/research-ingest" &&
-      pathname !== "/api/cron/research-profiles" &&
-      pathname !== "/api/test-cron" &&
-      !pathname.startsWith("/api/auth/")
-    ) {
+    if (!pathname.startsWith("/api/auth/")) {
       const identifier =
         (typeof token?.userId === "string" && token.userId) ||
         (typeof token?.sub === "string" && token.sub) ||
@@ -193,6 +128,9 @@ export default async function middleware(req: NextRequest) {
 
 export const config = {
   matcher: [
-    "/((?!_next/static|_next/image|favicon.ico).*)",
+    "/api/:path*",
+    // Skip Next internals, metadata routes and public static files (logged-out
+    // visitors were redirected to /login for /og-image.png, /icon.png, etc.).
+    "/((?!api/|_next/static|_next/image|_next/webpack-hmr|favicon\\.ico|robots\\.txt|sitemap\\.xml|icons/|.*\\.(?:png|jpg|jpeg|gif|svg|webp|avif|ico|txt|xml|webmanifest|woff2?|ttf|map)$).*)",
   ],
 };

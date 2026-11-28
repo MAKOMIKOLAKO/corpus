@@ -32,6 +32,8 @@ function normalizeReadingStatus(value: string) {
   return value;
 }
 
+export const dynamic = 'force-dynamic';
+
 export async function GET(
   request: NextRequest,
   { params }: { params: { id: string } }
@@ -79,13 +81,18 @@ export async function PATCH(
 
     const userEntry = await prisma.userEntry.findFirst({
       where: { id: params.id, userId },
-      select: { id: true, globalEntryId: true, notes: true }
+      select: { id: true, notes: true }
     });
     if (!userEntry) {
       return NextResponse.json({ error: 'Not found' }, { status: 404 });
     }
 
-    const body = await request.json();
+    let body: any;
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+    }
 
     // Handle single-note set (replace) — sent as { note: string } from the
     // entry detail page. An empty string clears the note.
@@ -103,13 +110,9 @@ export async function PATCH(
         ? [{ text, createdAt: new Date().toISOString() }]
         : [];
 
-      await prisma.userEntry.update({
+      const updated = await prisma.userEntry.update({
         where: { id: params.id },
-        data: { notes: JSON.stringify(notes) }
-      });
-
-      const updated = await prisma.userEntry.findUnique({
-        where: { id: params.id },
+        data: { notes: JSON.stringify(notes) },
         select: userEntryWithGlobal
       });
 
@@ -148,13 +151,9 @@ export async function PATCH(
 
       const updatedNotes = [...existingNotes, newNote];
 
-      await prisma.userEntry.update({
+      const updated = await prisma.userEntry.update({
         where: { id: params.id },
-        data: { notes: JSON.stringify(updatedNotes) }
-      });
-
-      const updated = await prisma.userEntry.findUnique({
-        where: { id: params.id },
+        data: { notes: JSON.stringify(updatedNotes) },
         select: userEntryWithGlobal
       });
 

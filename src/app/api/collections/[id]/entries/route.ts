@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { Prisma } from '@prisma/client';
-import prisma from '@/lib/prisma';
+import { prisma } from '@/lib/prismaWithRetry';
 import { getCurrentUserId } from '@/lib/session';
-import { canAddEntries } from '@/lib/collectionPermissions';
+import { canAddEntries, memberAccessSelect } from '@/lib/collectionPermissions';
 import { userEntryWithGlobal, flattenUserEntry } from '@/lib/entryQueries';
 
 export async function POST(
@@ -46,10 +46,22 @@ export async function POST(
       );
     }
 
-    const collection = await prisma.collection.findUnique({
-      where: { id: params.id },
-      include: { members: true },
-    });
+    const [collection, userEntry] = await Promise.all([
+      prisma.collection.findUnique({
+        where: { id: params.id },
+        select: {
+          userId: true,
+          name: true,
+          isShared: true,
+          isPublic: true,
+          members: memberAccessSelect(userId),
+        },
+      }),
+      prisma.userEntry.findFirst({
+        where: { id: userEntryId, userId },
+        select: { id: true, globalEntryId: true }
+      }),
+    ]);
 
     if (!collection) {
       return NextResponse.json(
@@ -66,10 +78,6 @@ export async function POST(
     }
 
     // Verify UserEntry belongs to current user
-    const userEntry = await prisma.userEntry.findFirst({
-      where: { id: userEntryId, userId },
-      select: { id: true, globalEntryId: true }
-    });
     if (!userEntry) {
       return NextResponse.json(
         { error: 'Entry not found' },
@@ -87,11 +95,10 @@ export async function POST(
       },
       update: {},
       create: { userEntryId, collectionId: params.id },
-      include: {
+      select: {
         userEntry: {
           select: userEntryWithGlobal
         },
-        collection: true,
       }
     });
 

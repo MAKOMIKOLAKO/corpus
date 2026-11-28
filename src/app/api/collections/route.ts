@@ -3,24 +3,9 @@ import { getCurrentUserId } from '@/lib/session';
 import { prisma, withRetry } from '@/lib/prismaWithRetry';
 import { canCreateSharedCollection, canCreatePersonalCollection } from '@/lib/plans';
 import { timedJson } from '@/lib/serverTiming';
+import { getCollectionsForUser } from '@/lib/collectionQueries';
 
 export const dynamic = 'force-dynamic';
-
-function normalizeCollectionSummary(collection: any) {
-    const previewEntries = (collection.userEntryCollections || []).map((uec: any) => ({
-        entry: {
-            id: uec.userEntry.globalEntry.id,
-            title: uec.userEntry.globalEntry.title,
-        }
-    }));
-
-    return {
-        ...collection,
-        entries: previewEntries,
-        entryCount: collection._count?.userEntryCollections ?? previewEntries.length,
-        memberCount: collection.members?.length ?? collection._count?.members ?? 0,
-    };
-}
 
 export async function GET() {
     const startedAt = Date.now();
@@ -30,91 +15,9 @@ export async function GET() {
             return timedJson({ error: 'Unauthorized' }, startedAt, { status: 401 }, 'collections.get');
         }
 
-        const [ownedCollections, memberCollections] = await Promise.all([
-            prisma.collection.findMany({
-                where: { userId },
-                include: {
-                    user: {
-                        select: {
-                            name: true,
-                            username: true,
-                        }
-                    },
-                    _count: {
-                        select: { userEntryCollections: true, members: true }
-                    },
-                    userEntryCollections: {
-                        take: 2,
-                        orderBy: {
-                            addedAt: 'desc',
-                        },
-                        include: {
-                            userEntry: {
-                                include: {
-                                    globalEntry: {
-                                        select: {
-                                            id: true,
-                                            title: true,
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    },
-                    members: {
-                        where: { status: 'ACCEPTED' }
-                    }
-                },
-                orderBy: { createdAt: 'desc' },
-            }),
-            prisma.collectionMember.findMany({
-                where: {
-                    userId,
-                    status: 'ACCEPTED',
-                },
-                include: {
-                    collection: {
-                        include: {
-                            user: {
-                                select: {
-                                    name: true,
-                                    username: true,
-                                }
-                            },
-                            _count: {
-                                select: { userEntryCollections: true, members: true }
-                            },
-                            userEntryCollections: {
-                                take: 2,
-                                orderBy: {
-                                    addedAt: 'desc',
-                                },
-                                include: {
-                                    userEntry: {
-                                        include: {
-                                            globalEntry: {
-                                                select: {
-                                                    id: true,
-                                                    title: true,
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            },
-                            members: {
-                                where: { status: 'ACCEPTED' }
-                            }
-                        }
-                    }
-                }
-            })
-        ]);
+        const collections = await getCollectionsForUser(userId);
 
-        return timedJson({
-            owned: ownedCollections.map(normalizeCollectionSummary),
-            member: memberCollections.map(cm => normalizeCollectionSummary(cm.collection))
-        }, startedAt, undefined, 'collections.get');
+        return timedJson(collections, startedAt, undefined, 'collections.get');
 
     } catch (error) {
         console.error('Error fetching collections:', error);
@@ -178,14 +81,6 @@ export async function POST(request: NextRequest) {
                     isShared: !!isShared,
                     userId,
                 },
-                include: {
-                    _count: {
-                        select: { entries: true, members: true }
-                    },
-                    members: {
-                        where: { status: 'ACCEPTED' }
-                    }
-                }
             })
         );
 

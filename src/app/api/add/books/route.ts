@@ -3,6 +3,11 @@ import { getCurrentUserId } from '@/lib/session';
 
 export const dynamic = 'force-dynamic';
 
+// Open Library data is public and changes rarely, so identical lookups are served
+// from the Next data cache instead of re-hitting the API (only 200s are cached).
+const SEARCH_REVALIDATE_SECONDS = 60 * 60;
+const WORK_REVALIDATE_SECONDS = 60 * 60 * 24;
+
 export async function GET(request: NextRequest) {
   try {
     const userId = await getCurrentUserId();
@@ -17,16 +22,12 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Search query too short' }, { status: 400 });
     }
 
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 10000);
-
     const olUrl = `https://openlibrary.org/search.json?q=${encodeURIComponent(q)}&fields=key,title,author_name,first_publish_year,isbn,publisher,number_of_pages_median,cover_i&limit=8`;
 
     const response = await fetch(olUrl, {
-      signal: controller.signal
+      signal: AbortSignal.timeout(10000),
+      next: { revalidate: SEARCH_REVALIDATE_SECONDS },
     });
-    
-    clearTimeout(timeoutId);
 
     if (!response.ok) {
       return NextResponse.json({ error: 'Open Library API error' }, { status: response.status });
@@ -38,8 +39,11 @@ export async function GET(request: NextRequest) {
     // Fetch details for each book to get the description
     const detailedDocs = await Promise.allSettled(
       docs.map((doc: any) => 
-        doc.key 
-          ? fetch(`https://openlibrary.org${doc.key}.json`).then(r => r.json())
+        doc.key
+          ? fetch(`https://openlibrary.org${doc.key}.json`, {
+              signal: AbortSignal.timeout(5000),
+              next: { revalidate: WORK_REVALIDATE_SECONDS },
+            }).then(r => (r.ok ? r.json() : null))
           : Promise.resolve(null)
       )
     );
@@ -79,7 +83,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ results });
 
   } catch (error: any) {
-    if (error.name === 'AbortError') {
+    if (error.name === 'AbortError' || error.name === 'TimeoutError') {
       return NextResponse.json({ error: 'Search timed out. Please try again.' }, { status: 408 });
     }
     console.error('Book search error:', error);

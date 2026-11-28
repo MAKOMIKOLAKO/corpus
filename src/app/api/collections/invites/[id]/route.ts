@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/authOptions';
-import prisma from '@/lib/prisma';
+import { prisma } from '@/lib/prismaWithRetry';
 
 export const dynamic = 'force-dynamic';
 
@@ -28,9 +28,7 @@ export async function PATCH(
         userId: session.user.id,
         status: 'PENDING',
       },
-      include: {
-        collection: true,
-      },
+      select: { id: true },
     });
 
     if (!invite) {
@@ -45,9 +43,10 @@ export async function PATCH(
           status: 'ACCEPTED',
           acceptedAt: new Date(),
         },
-        include: {
-          collection: true,
-          user: true,
+        select: {
+          collectionId: true,
+          collection: { select: { name: true, isPublic: true } },
+          user: { select: { username: true, name: true } },
         }
       });
 

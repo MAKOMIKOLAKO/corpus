@@ -36,7 +36,9 @@ export async function POST(request: NextRequest) {
 
     const payload = await request.json()
 
-    const userEntryIds = Array.isArray(payload?.userEntryIds) ? payload.userEntryIds : []
+    const userEntryIds: string[] = Array.isArray(payload?.userEntryIds)
+      ? Array.from(new Set<string>(payload.userEntryIds.filter((id: unknown): id is string => typeof id === 'string' && id.length > 0)))
+      : []
     const citationStyle = payload?.citationStyle as CitationStyle
     const ordering = payload?.ordering as BibliographyOrdering
     const groupByType = payload?.groupByType === true
@@ -54,10 +56,36 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Invalid ordering' }, { status: 400 })
     }
 
-    const user = await prisma.user.findUnique({
-      where: { id: userId },
-      select: { plan: true },
-    })
+    const [user, userEntries] = await Promise.all([
+      prisma.user.findUnique({
+        where: { id: userId },
+        select: { plan: true },
+      }),
+      prisma.userEntry.findMany({
+        where: {
+          id: { in: userEntryIds },
+          userId,
+        },
+        select: {
+          id: true,
+          globalEntryId: true,
+          globalEntry: {
+            select: {
+              id: true,
+              title: true,
+              authors: true,
+              year: true,
+              source: true,
+              url: true,
+              doi: true,
+              isbn: true,
+              abstract: true,
+              metadata: true,
+            },
+          },
+        },
+      }),
+    ])
 
     if (!user) {
       return NextResponse.json({ error: 'User not found' }, { status: 404 })
@@ -66,31 +94,6 @@ export async function POST(request: NextRequest) {
     if (!isPro(user.plan)) {
       return NextResponse.json({ error: 'bibliography_pro_only' }, { status: 403 })
     }
-
-    const userEntries = await prisma.userEntry.findMany({
-      where: {
-        id: { in: userEntryIds },
-        userId,
-      },
-      select: {
-        id: true,
-        globalEntryId: true,
-        globalEntry: {
-          select: {
-            id: true,
-            title: true,
-            authors: true,
-            year: true,
-            source: true,
-            url: true,
-            doi: true,
-            isbn: true,
-            abstract: true,
-            metadata: true,
-          },
-        },
-      },
-    })
 
     if (userEntries.length !== userEntryIds.length) {
       return NextResponse.json({ error: 'Some entries were not found or do not belong to you' }, { status: 403 })

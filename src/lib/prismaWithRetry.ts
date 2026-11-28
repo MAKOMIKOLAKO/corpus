@@ -22,7 +22,8 @@ export const prisma = globalForPrisma.prisma ?? new PrismaClient({
   log: ['warn', 'error'],
 });
 
-if (process.env.NODE_ENV !== 'production') globalForPrisma.prisma = prisma;
+// Cache in production too: separately bundled server entrypoints share globalThis but not module state.
+globalForPrisma.prisma = prisma;
 
 // Robust retry wrapper for transient database/network errors
 export async function withRetry<T>(fn: () => Promise<T>, retries = 5, baseDelayMs = 400): Promise<T> {

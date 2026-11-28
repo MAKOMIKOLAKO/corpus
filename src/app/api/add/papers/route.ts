@@ -6,6 +6,10 @@ import { saveEntryForUser } from '@/lib/globalEntryService';
 
 export const dynamic = 'force-dynamic';
 
+// Identical searches are served from the Next data cache, which also eases
+// Semantic Scholar's rate limit (only 200 responses are cached).
+const SEARCH_REVALIDATE_SECONDS = 60 * 60;
+
 export async function GET(request: NextRequest) {
   try {
     const userId = await getCurrentUserId();
@@ -20,19 +24,15 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Search query too short' }, { status: 400 });
     }
 
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 15000);
-
     const ssUrl = `https://api.semanticscholar.org/graph/v1/paper/search?query=${encodeURIComponent(q)}&limit=8&fields=paperId,title,authors,year,abstract,venue,externalIds,openAccessPdf`;
 
     const response = await fetch(ssUrl, {
       headers: {
         "x-api-key": process.env.SEMANTIC_SCHOLAR_API_KEY || ""
       },
-      signal: controller.signal
+      signal: AbortSignal.timeout(15000),
+      next: { revalidate: SEARCH_REVALIDATE_SECONDS },
     });
-
-    clearTimeout(timeoutId);
 
     if (response.status === 429) {
       return NextResponse.json({ error: 'Rate limit reached. Wait and try again.' }, { status: 429 });
@@ -71,7 +71,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ results });
 
   } catch (error: any) {
-    if (error.name === 'AbortError') {
+    if (error.name === 'AbortError' || error.name === 'TimeoutError') {
       return NextResponse.json({ error: 'Search timed out. Please try again.' }, { status: 408 });
     }
     console.error('Paper search error:', error);

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/authOptions';
-import prisma from '@/lib/prisma';
+import { getPendingCollectionInvites } from '@/lib/collectionQueries';
 
 export const dynamic = 'force-dynamic';
 
@@ -12,31 +12,7 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const invites = await prisma.collectionMember.findMany({
-      where: {
-        userId: session.user.id,
-        status: 'PENDING',
-      },
-      include: {
-        collection: {
-          select: {
-            id: true,
-            name: true,
-            description: true,
-          },
-        },
-        inviter: {
-          select: {
-            id: true,
-            name: true,
-            email: true,
-          },
-        },
-      },
-      orderBy: {
-        invitedAt: 'desc',
-      },
-    });
+    const invites = await getPendingCollectionInvites(session.user.id);
 
     return NextResponse.json(invites);
   } catch (error) {

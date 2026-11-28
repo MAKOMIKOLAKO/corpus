@@ -1,11 +1,16 @@
 'use client'
 
 import { useEffect, useMemo, useState } from 'react'
+import dynamic from 'next/dynamic'
 import { Copy, Download, Loader2, Save } from 'lucide-react'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
-import { ContentRenderer } from '@/components/ui/content-renderer'
-import { CitationStyle, BibliographyOrdering } from '@/lib/bibliography'
+import type { CitationStyle, BibliographyOrdering } from '@/lib/bibliography'
+
+const ContentRenderer = dynamic(
+  () => import('@/components/ui/content-renderer').then((mod) => mod.ContentRenderer),
+  { ssr: false }
+)
 
 interface MissingFieldWarning {
   entryId: string

@@ -9,14 +9,12 @@ Guidance for AI coding agents working in `knowledge-indexer` (product name: **Co
 **Corpus** is a collaborative research knowledge management platform for academics and researchers. Core capabilities:
 
 - **Knowledge Library** — personal library of entries (papers, books, articles, blogs, essays, policy reports) with search, filtering, reading status, and notes
-- **Automated Research Feed** — daily AI-ranked paper briefings sourced from arXiv and Semantic Scholar, personalized to the user's interest profile
-- **Smart Alerts / Watch Queries** — automated saved searches that scan for matching research and surface results as grouped alert containers
-- **Collections** — personal and shared collections with role-based access (VIEWER, CONTRIBUTOR, ADMIN); public collections via slug URL
-- **AI Reading Assistant & Workspace** — section-aware chat over papers, methodology breakdowns, Q&A (powered by Google Gemini)
+- **Add & Discover** — add papers (Semantic Scholar / arXiv) and books (Open Library), with background enrichment via a processing queue
+- **Collections** — personal collections, plus collection invites
 - **Bibliography Generation** — APA, MLA, Chicago citation export
-- **RSS Feed Management** — subscribe to custom RSS feeds or curated default feeds by category
-- **Social Layer** — user connections, entry sharing, reference requests, signals/activity feed
-- **Freemium Billing** — FREE vs. PRO vs. LIFETIME_PRO tiers via Stripe
+- **Freemium Plans** — FREE vs. PRO vs. LIFETIME_PRO tiers
+
+> The research feed, RSS feeds, smart alerts, reading workspace, notifications, public profiles/collections, admin dashboard and cron jobs were removed from the codebase (Nov 2026). Their Prisma models still exist in `schema.prisma`; recover the old code from git history if needed.
 
 ---
 
@@ -28,18 +26,16 @@ Guidance for AI coding agents working in `knowledge-indexer` (product name: **Co
 | Database | PostgreSQL via Neon (SSL required) |
 | ORM | Prisma 5.22 |
 | Auth | NextAuth 4.24 (Google OAuth + Credentials) |
-| AI/LLM | Google Gemini (`@google/genai`) |
-| Billing | Stripe 20 |
-| Email | Resend 6 + `@react-email/render` |
-| Rate Limiting | Upstash Redis + `@upstash/ratelimit` (in-memory fallback) |
+| AI/LLM | Google Gemini (REST, via `src/lib/geminiClient.ts`) |
+| Billing | Stripe (used for subscription cleanup on account deletion) |
+| Email | Resend 6 |
+| Rate Limiting | In-memory (`src/lib/rateLimit.ts`) |
 | Validation | Zod 4 |
 | Styling | Tailwind CSS 3.4 + CSS variables |
-| UI Primitives | `@base-ui/react`, `@radix-ui/*` |
+| UI Primitives | `@base-ui/react`, `@radix-ui/react-dialog` |
 | Icons | `lucide-react` |
-| Animation | `framer-motion` |
-| Dates | `date-fns` |
-| Charts | `recharts`, `d3` |
-| Testing | Jest 30 + Testing Library |
+| Markdown/Math | `react-markdown`, `remark-gfm`, `remark-math`, `rehype-katex` |
+| Testing | Jest 30 + `@testing-library/jest-dom` |
 
 ---
 
@@ -50,67 +46,49 @@ knowledge-indexer/
 ├── prisma/
 │   ├── schema.prisma          # All models, enums, and indexes — source of truth
 │   └── migrations/            # Auto-generated migration history
-├── scripts/                   # One-off maintenance/backfill scripts (Node.js)
 ├── src/
 │   ├── app/                   # Next.js App Router — pages and API routes
 │   │   ├── layout.tsx         # Root layout (providers, fonts, globals)
 │   │   ├── globals.css        # CSS custom properties (design tokens)
 │   │   ├── api/               # Route handlers: src/app/api/**/route.ts
 │   │   │   ├── auth/          # NextAuth + username/email/password flows
-│   │   │   ├── entries/       # CRUD + sharing + duplicate detection
-│   │   │   ├── collections/   # Collections, members, invites, visibility
-│   │   │   ├── connections/   # User-to-user connection requests
-│   │   │   ├── watch-queries/ # Smart alert query management
-│   │   │   ├── alert-containers/ # Grouped alert results
-│   │   │   ├── research/      # Feed, reading sessions, preferences, profiles
-│   │   │   ├── workspace/     # Full-text paper workspace sessions and AI chat
-│   │   │   ├── rss/           # RSS subscriptions + default feeds
+│   │   │   ├── entries/       # CRUD + batch actions
+│   │   │   ├── collections/   # Collections, collection entries, invites
 │   │   │   ├── add/           # Paper (Semantic Scholar) and book (Open Library) addition
-│   │   │   ├── bibliography/  # Citation generation and saved bibliographies
-│   │   │   ├── notifications/ # Notification list + unread count
-│   │   │   ├── stripe/        # Checkout, portal, webhook, subscription sync
-│   │   │   ├── admin/         # Metrics, costs, feedback, promo codes (admin only)
-│   │   │   └── cron/          # Scheduled background jobs (CRON_SECRET required)
+│   │   │   ├── discover/      # arXiv discovery
+│   │   │   ├── queue/         # Background enrichment queue
+│   │   │   ├── bibliography/  # Citation generation and saving
+│   │   │   ├── research/profile/ # Research-interest profile (used by settings)
+│   │   │   └── user/          # Profile, password, timezone, deletion, banners
 │   │   ├── library/           # Main library page
-│   │   ├── research/          # Research dashboard and paper reading view
-│   │   ├── workspace/         # Advanced reading workspace
+│   │   ├── add/               # Add entry page
+│   │   ├── discover/          # Discover page
 │   │   ├── collections/       # Collections dashboard and detail pages
 │   │   ├── entries/           # Entry detail pages
-│   │   ├── alerts/            # Watch query / alert management
-│   │   ├── connections/       # Connections dashboard
-│   │   ├── notifications/     # Notification center
-│   │   ├── admin/             # Admin dashboard pages
-│   │   ├── [username]/        # Public profile short URL
-│   │   └── c/[slug]/          # Public collection view
+│   │   └── account/           # Settings and account-deleted pages
 │   ├── components/
 │   │   ├── ui/                # Base UI primitives (Button, Card, Input, Dialog, etc.)
-│   │   ├── research/          # Research-specific components (ReadingAssistant, etc.)
-│   │   ├── alerts/            # Alert management UI
-│   │   ├── admin/             # Admin dashboard components
-│   │   └── AppShell.tsx       # Main authenticated layout (nav, sidebar, notifications)
+│   │   └── AppShell.tsx       # Main authenticated layout (nav, sidebar)
 │   ├── lib/                   # Shared server and client utilities
 │   │   ├── authOptions.ts     # NextAuth configuration
 │   │   ├── session.ts         # getCurrentUserId() helper
-│   │   ├── prisma.ts          # Singleton Prisma client
-│   │   ├── prismaWithRetry.ts # Prisma with retry logic — prefer this in API routes
+│   │   ├── prisma.ts          # Default-exports the retrying Prisma client
+│   │   ├── prismaWithRetry.ts # Prisma with retry logic
 │   │   ├── validation.ts      # All Zod schemas — reuse before writing new ones
 │   │   ├── plans.ts           # Plan limits and feature gate functions
 │   │   ├── globalEntryService.ts # Save/deduplicate entries across users
+│   │   ├── entryDedup.ts      # DOI/ISBN/URL/content-hash dedup helpers
 │   │   ├── entryQueries.ts    # Reusable UserEntry/GlobalEntry query builders
-│   │   ├── geminiClient.ts    # Google Gemini API wrapper
-│   │   ├── geminiCost.ts      # Cost tracking for Gemini calls
+│   │   ├── queueProcessor.ts  # Processes QueueItems (enrichment)
+│   │   ├── geminiClient.ts    # Google Gemini REST wrapper (+ cost via geminiPricing.ts)
+│   │   ├── arxiv.ts           # arXiv search
 │   │   ├── email.ts           # Send emails via Resend
-│   │   ├── stripe.ts          # Stripe client and helpers
-│   │   ├── adminAuth.ts       # Admin authorization checks
+│   │   ├── stripe.ts          # Stripe client
 │   │   ├── rateLimit.ts       # In-memory rate limiting
-│   │   ├── corsHeaders.ts     # CORS response headers
 │   │   ├── utils.ts           # cn() class merger + misc helpers
 │   │   ├── dateUtils.ts       # Date formatting helpers
-│   │   ├── urlUtils.ts        # URL parsing and normalization
 │   │   ├── collectionPermissions.ts # Collection RBAC helpers
-│   │   ├── alertProcessor.ts  # Process watch query results
-│   │   ├── bibliography.ts    # Citation formatting
-│   │   └── research/          # Research pipeline (scoring, embeddings, clustering, feed)
+│   │   └── bibliography.ts    # Citation formatting
 │   ├── types/
 │   │   ├── entry.ts           # FlatEntry interface (library display)
 │   │   └── next-auth.d.ts     # Session type augmentation
@@ -166,24 +144,12 @@ All secrets must come from environment variables — never hardcode.
 | Variable | Purpose |
 |---|---|
 | `STRIPE_SECRET_KEY` | Stripe secret key (`sk_live_...` or `sk_test_...`) |
-| `STRIPE_PUBLISHABLE_KEY` | Stripe publishable key |
-| `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` | Client-side publishable key |
-| `STRIPE_WEBHOOK_SECRET` | Webhook signing secret |
-| `STRIPE_MONTHLY_PRICE_ID` | Monthly subscription price ID |
-| `STRIPE_ANNUAL_PRICE_ID` | Annual subscription price ID |
 
 ### App Config
 | Variable | Purpose |
 |---|---|
 | `NEXT_PUBLIC_APP_URL` | Public app URL |
 | `CORS_ORIGIN` | Override CORS Allow-Origin header (optional) |
-| `CRON_SECRET` | Bearer token required by all `/api/cron/*` routes |
-
-### Rate Limiting (optional)
-| Variable | Purpose |
-|---|---|
-| `UPSTASH_REDIS_REST_URL` | Upstash Redis endpoint |
-| `UPSTASH_REDIS_REST_TOKEN` | Upstash Redis token |
 
 ---
 
@@ -208,19 +174,11 @@ When adding new entry-related features, use `UserEntry`/`GlobalEntry` patterns. 
 | `UserEntry` | Per-user entry state (reading status, notes) |
 | `Collection` | Personal, shared, or public collection |
 | `CollectionMember` | Member + role for shared collections |
-| `WatchQuery` | Automated saved search query |
-| `AlertContainer` | Grouped results from a WatchQuery run |
-| `AlertEntry` | Individual paper suggestion within an alert |
-| `Connection` | User-to-user connection (PENDING / ACCEPTED / DECLINED / BLOCKED) |
-| `SharedEntry` | Entry shared from one user to another |
-| `CandidatePaper` | Paper indexed for the research feed (with embeddings) |
-| `UserResearchProfile` | User's interest vector and domain weights |
-| `DailyBrief` | Daily ranked paper selection per user |
-| `PaperWorkspaceSession` | Advanced reading workspace session |
-| `WorkspaceMessage` | Chat history within a workspace |
-| `Notification` | In-app notifications (alerts, connections, shares, invites) |
+| `UserResearchProfile` | User's research interests (edited in settings) |
 | `GeminiApiCall` | Cost tracking for each Gemini API call |
 | `QueueItem` | Async background processing queue |
+
+Models for removed features (`WatchQuery`, `AlertContainer`, `CandidatePaper`, `DailyBrief`, `PaperWorkspaceSession`, `Notification`, etc.) remain in the schema but have no application code.
 
 ### Key Enums
 
@@ -242,20 +200,19 @@ When adding new entry-related features, use `UserEntry`/`GlobalEntry` patterns. 
 
 ### JWT Strategy
 - 30-day max session age, 24-hour refresh window.
-- Session tokens include: `userId`, `plan`, `username`, `emailVerified`, `isAdmin`.
-- User data is re-fetched from DB on every session refresh to keep plan/subscription current.
+- Session tokens include: `userId`, `plan`, `username`, `emailVerified`, `needsEmailVerification`, `isAdmin`.
+- User fields are cached in the JWT and re-read from the DB only at sign-in, on `update()` (`trigger === 'update'`), or every 5 minutes — so the session `plan` can lag the DB briefly. Enforce plan limits server-side from the DB, not from the session. Call `update()` from the client after changing user fields.
 - Admin status is derived from `ADMIN_USER_IDS` env variable.
 
 ### Middleware (`src/middleware.ts`)
-Request flow (in order):
+Runs on `/api/*` and all pages (static assets, `_next/*`, robots/sitemap are excluded by the matcher). Request flow:
 1. OPTIONS passthrough (CORS preflight)
-2. Skip JWT parsing for `/api/cron/*` and `/api/test-cron` (use Bearer token auth instead)
-3. Rate limit auth endpoints: 10 requests / 15 min per IP
-4. Rate limit API endpoints: 100 requests / min per userId or IP
-5. Allow public pages: `/`, `/login`, `/signup`, `/pricing`, `/privacy`, `/forgot-password`, `/setup-username`, `/reset-password/*`, `/verify-email/*`, `/c/*`, `/profile/*`, single-segment paths (treated as `/:username` public profiles)
-6. Allow public API paths: `/api/auth/*`, `/api/stripe/webhook`, `/api/profile/*`, `/api/cron/*`
-7. Redirect authenticated users away from `/login` and `/signup` to `/library`
-8. Require valid JWT for all other routes
+2. Rate limit auth endpoints: 10 requests / 15 min per IP
+3. Rate limit other API endpoints: 100 requests / min per userId or IP
+4. Allow public pages: `/`, `/login`, `/signup`, `/privacy`, `/forgot-password`, `/setup-username`, `/reset-password/*`, `/verify-email/*`
+5. Allow public API paths: `/api/auth/*`
+6. Redirect authenticated users away from `/login` and `/signup` to `/library`
+7. Require valid JWT for all other routes
 
 ### Authenticating in Route Handlers
 ```ts
@@ -282,10 +239,10 @@ const userId = await getCurrentUserId() // throws if unauthenticated
 All plan checks live in `src/lib/plans.ts`. **Always use these functions** — never inline plan comparisons.
 
 ```ts
-import { getUserLimits, canAddEntry, isPro, canUseResearchFeed } from '@/lib/plans'
+import { getUserLimits, canAddEntry, isPro, canUseBibliographyGeneration } from '@/lib/plans'
 
 // Check a boolean feature
-const { allowed, reason } = canUseResearchFeed(user.plan)
+const { allowed, reason } = canUseBibliographyGeneration(user.plan)
 if (!allowed) return NextResponse.json({ error: reason }, { status: 403 })
 
 // Check a count-based limit
@@ -301,14 +258,10 @@ if (!isPro(user.plan)) { /* restrict */ }
 |---|---|---|
 | Max entries | 50 | Unlimited |
 | Max personal collections | 1 | Unlimited |
-| Max RSS feeds | 1 | Unlimited |
 | Shared collections (create/contribute) | No | Yes |
 | Batch actions | No | Yes |
 | Advanced search | No | Yes |
 | Bibliography generation | No | Yes |
-| Research feed | No | Yes |
-| Reading assistant (feed) | No | Yes |
-| Paper comparison | No | Yes |
 
 ---
 
@@ -347,24 +300,9 @@ export async function POST(req: NextRequest) {
 - Use `@/lib/prismaWithRetry` (not `@/lib/prisma` directly) for resilience in networked DB calls.
 - Validate all request bodies with Zod (`safeParse`) using schemas from `src/lib/validation.ts`. Add new schemas there rather than inline.
 - Return `NextResponse.json(...)` with explicit status codes (200, 201, 400, 401, 403, 404, 409, 500).
-- Apply CORS headers where needed via `src/lib/corsHeaders.ts`.
+- CORS headers for `/api/*` are set globally in `next.config.js`.
+- GET handlers that read the session, headers or search params should export `const dynamic = 'force-dynamic'`.
 - Never expose internal error messages or stack traces to the client.
-
-### Cron route authentication
-All `/api/cron/*` routes require a `CRON_SECRET` Bearer token (set by Vercel cron or the caller):
-```ts
-const authHeader = req.headers.get('authorization')
-if (authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
-  return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-}
-```
-
-### Admin route authentication
-Use `src/lib/adminAuth.ts`:
-```ts
-import { requireAdmin } from '@/lib/adminAuth'
-await requireAdmin(session) // throws/returns error response if not admin
-```
 
 ---
 
@@ -381,13 +319,11 @@ Before writing new utilities, check these existing ones:
 | `globalEntryService` | `@/lib/globalEntryService` | Save/deduplicate entries |
 | `entryQueries` | `@/lib/entryQueries` | UserEntry/GlobalEntry query builders |
 | `cn(...)` | `@/lib/utils` | Tailwind class merging |
-| `corsHeaders` | `@/lib/corsHeaders` | CORS response headers |
-| `requireAdmin()` | `@/lib/adminAuth` | Admin-only route guard |
-| `sendEmail()` | `@/lib/email` | Send transactional email via Resend |
-| `trackGeminiCost()` | `@/lib/geminiCost` | Log AI API costs to DB |
+| email helpers | `@/lib/email` | Send transactional email via Resend |
+| `geminiClient` | `@/lib/geminiClient` | Gemini calls (cost computed via `geminiPricing.ts`) |
 | `collectionPermissions` | `@/lib/collectionPermissions` | Check RBAC for collections |
-| `formatDate()`, etc. | `@/lib/dateUtils` | Date formatting |
-| `normalizeUrl()`, etc. | `@/lib/urlUtils` | URL parsing and normalization |
+| `dateUtils` | `@/lib/dateUtils` | Date formatting |
+| `entryDedup` | `@/lib/entryDedup` | DOI/URL normalization and dedup keys |
 
 ---
 
@@ -397,19 +333,18 @@ Use existing dependencies — do not introduce new packages without clear justif
 
 | Need | Use |
 |---|---|
-| UI components | `src/components/ui/*`, `@base-ui/react`, `@radix-ui/*` |
+| UI components | `src/components/ui/*`, `@base-ui/react`, `@radix-ui/react-dialog` |
 | Class composition | `cn()` from `@/lib/utils` (uses `clsx` + `tailwind-merge`) |
 | Variant styles | `class-variance-authority` |
 | Validation | `zod` |
-| Date handling | `date-fns` |
+| Date handling | `@/lib/dateUtils` / native `Intl` |
 | Icons | `lucide-react` |
-| Animation | `framer-motion` (where already used) |
+| Animation | CSS transitions / `IntersectionObserver` (see `Reveal` in `LandingPageClient.tsx`) |
 | Toast notifications | `sonner` |
-| Charts | `recharts` or `d3` |
 | Auth | `next-auth` |
 | DB | `@prisma/client` |
-| AI | `@google/genai` |
-| Email | `resend` + `@react-email/render` |
+| AI | `@/lib/geminiClient` (REST) |
+| Email | `resend` |
 
 ---
 
@@ -428,29 +363,13 @@ Key principles:
 
 ---
 
-## 12. Cron Jobs
-
-All cron routes live in `src/app/api/cron/` and require `Authorization: Bearer ${CRON_SECRET}`.
-
-| Route | Purpose | Typical Schedule |
-|---|---|---|
-| `/api/cron/smart-alerts` | Process all active WatchQueries and create AlertContainers | Daily |
-| `/api/cron/research-feeds` | Generate personalized DailyBrief for each PRO user | Daily |
-| `/api/cron/research-index` | Index new CandidatePapers from arXiv/sources | Daily |
-| `/api/cron/research-ingest` | Ingest paper metadata into the candidate pool | Daily |
-| `/api/cron/research-profiles` | Update UserResearchProfile interest vectors | Daily |
-| `/api/cron/daily-metrics-snapshot` | Snapshot user/engagement metrics | Daily |
-| `/api/cron/cost-snapshot` | Snapshot Gemini API costs by user/feature | Daily |
-
----
-
-## 13. Required Commands
+## 12. Required Commands
 
 ```bash
 npm run dev           # Start local development server (port 3000)
 npm run build         # Production build
 npm run start         # Run production server
-npm run lint          # ESLint (Next config)
+npm run lint          # ESLint (currently broken: ESLint 9 is incompatible with `next lint` on Next 14)
 npm run test          # Jest tests
 npm run test:watch    # Jest watch mode
 npm run test:coverage # Coverage report
@@ -463,32 +382,25 @@ npx prisma generate   # Regenerate Prisma client types
 npx prisma migrate dev --name <description>  # Apply migration in dev
 ```
 
-One-off maintenance scripts (in `scripts/`):
-```bash
-npm run backfill-owner           # Backfill entry owners
-npm run backfill-research-papers # Ingest arXiv papers
-npm run migrate-legacy-entries   # Migrate Entry → UserEntry/GlobalEntry
-npm run add-keywords             # Backfill keywords on existing entries
-```
 
 ---
 
-## 14. Testing and Verification
+## 13. Testing and Verification
 
 After code changes, run checks in order:
 
 1. **Targeted tests**: `npm run test -- <pattern>` (match test file name or describe block)
-2. **Lint**: `npm run lint`
+2. **Typecheck**: `npx tsc --noEmit -p .`
 3. **Full test suite**: `npm run test` (or `npm run test:ci`)
 4. **Build check**: `npm run build` — run this for routing changes, new API routes, or anything that affects the Next.js build
 
-Tests live in `src/tests/`. Follow existing patterns (Jest + Testing Library, `jsdom` environment). Do not fix unrelated failing tests unless explicitly asked.
+Tests live in `src/tests/`. Follow existing patterns (Jest, `jsdom` environment). Several suites need a live database and fail without one. Do not fix unrelated failing tests unless explicitly asked.
 
 > **Note:** `package.json` documents that `npm audit` may report high severity in `next@14`. Do not run `npm audit fix --force` — review advisories first.
 
 ---
 
-## 15. Scope and Change Discipline
+## 14. Scope and Change Discipline
 
 - Keep changes minimal and focused on the task.
 - Prefer extending existing patterns over creating parallel architectures.

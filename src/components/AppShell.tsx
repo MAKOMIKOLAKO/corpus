@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import type { Session } from "next-auth";
+import { useSession } from "next-auth/react";
 import { SignOutButton } from "@/components/SignOutButton";
 import { AccountHoverMenu } from "@/components/AccountHoverMenu";
 import TemporaryUsernameBanner from "@/components/TemporaryUsernameBanner";
@@ -18,7 +19,10 @@ export function AppShell({
 }) {
   const pathname = usePathname();
   const isLanding = pathname === "/";
-  const [emailVerified, setEmailVerified] = useState(true);
+  const { data: liveSession } = useSession();
+  const emailVerified = !(
+    (liveSession ?? session)?.user as { needsEmailVerification?: boolean } | undefined
+  )?.needsEmailVerification;
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const [resendLoading, setResendLoading] = useState(false);
   const [resendMessage, setResendMessage] = useState<string | null>(null);
@@ -36,14 +40,6 @@ export function AppShell({
   useEffect(() => {
     setIsMenuOpen(false);
   }, [pathname]);
-
-  useEffect(() => {
-    if (!session) return;
-    fetch('/api/user/email-status')
-      .then((r) => r.json())
-      .then((d) => setEmailVerified(d.emailVerified ?? true))
-      .catch(() => { });
-  }, [session]);
 
   const handleResend = async () => {
     setResendLoading(true);

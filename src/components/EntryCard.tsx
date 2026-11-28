@@ -1,13 +1,11 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
+import { memo, useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { saveScrollPositionForKey } from '@/hooks/useScrollPosition';
 import { Check, Trash2 } from 'lucide-react';
-import { formatRelativeTime } from '@/lib/dateUtils';
-import { useTimezone } from '@/hooks/useTimezone';
 import { FlatEntry } from '@/types/entry';
 
 const readingStatuses = [
@@ -16,10 +14,46 @@ const readingStatuses = [
     { value: 'COMPLETED', label: 'Completed' },
 ];
 
-const formatDate = (date: string | Date) => {
-    const timezone = useTimezone();
-    return formatRelativeTime(date, timezone);
-};
+type CollectionOption = { id: string; name: string };
+
+// Every card in a list needs the same collection options, so mounted cards
+// share one request instead of each fetching /api/collections. The cache is
+// dropped once no card is mounted, so the next page visit sees fresh data.
+let sharedCollectionsRequest: Promise<CollectionOption[]> | null = null;
+let sharedCollectionsUsers = 0;
+
+function acquireCollections(): Promise<CollectionOption[]> {
+    sharedCollectionsUsers++;
+    if (!sharedCollectionsRequest) {
+        const request: Promise<CollectionOption[]> = fetch('/api/collections', {
+            headers: {
+                'Content-Type': 'application/json',
+            },
+        })
+            .then(async (response) => {
+                if (!response.ok) throw new Error(`Failed to load collections (${response.status})`);
+                const data = await response.json();
+                const allCollections: any[] = [];
+                if (Array.isArray(data?.owned)) allCollections.push(...data.owned);
+                if (Array.isArray(data?.member)) allCollections.push(...data.member);
+                return allCollections
+                    .filter((c: any) => c && typeof c.id === 'string' && typeof c.name === 'string')
+                    .map((c: any) => ({ id: c.id, name: c.name }));
+            })
+            .catch((error) => {
+                console.error('Error fetching collections:', error);
+                if (sharedCollectionsRequest === request) sharedCollectionsRequest = null;
+                return [];
+            });
+        sharedCollectionsRequest = request;
+    }
+    return sharedCollectionsRequest;
+}
+
+function releaseCollections() {
+    sharedCollectionsUsers = Math.max(sharedCollectionsUsers - 1, 0);
+    if (sharedCollectionsUsers === 0) sharedCollectionsRequest = null;
+}
 
 function TypeIcon({ entry }: { entry: FlatEntry }) {
     if (entry.isbn) {
@@ -48,7 +82,7 @@ function TypeIcon({ entry }: { entry: FlatEntry }) {
     );
 }
 
-export default function EntryCard({
+function EntryCard({
     entry,
     scrollPositionKey = 'library',
     fromPath,
@@ -92,50 +126,27 @@ export default function EntryCard({
     );
 
     useEffect(() => {
+        setCurrentStatus(entry.readingStatus);
+    }, [entry.readingStatus]);
+
+    useEffect(() => {
+        if (hideCollectionPill) return;
         let cancelled = false;
 
-        const fetchCollections = async () => {
-            try {
-                const response = await fetch('/api/collections', {
-                    headers: {
-                        'Content-Type': 'application/json',
-                    },
-                });
+        acquireCollections().then((loaded) => {
+            if (!cancelled) setCollections(loaded);
+        });
 
-                if (!response.ok) return;
-                const data = await response.json();
-
-                if (!cancelled && data) {
-                    const allCollections = [];
-
-                    if (Array.isArray(data.owned)) {
-                        allCollections.push(...data.owned);
-                    }
-
-                    if (Array.isArray(data.member)) {
-                        allCollections.push(...data.member);
-                    }
-
-                    const filteredCollections = allCollections
-                        .filter((c: any) => c && typeof c.id === 'string' && typeof c.name === 'string')
-                        .map((c: any) => ({ id: c.id, name: c.name }));
-
-                    console.log('Collections loaded:', filteredCollections);
-                    setCollections(filteredCollections);
-                }
-            } catch (error) {
-                console.error('Error fetching collections:', error);
-            }
-        };
-
-        fetchCollections();
         return () => {
             cancelled = true;
+            releaseCollections();
         };
-    }, []);
+    }, [hideCollectionPill]);
 
     // Close dropdowns when clicking outside
     useEffect(() => {
+        if (!isOpen && !isCollectionOpen) return;
+
         const handleClickOutside = (event: MouseEvent) => {
             const target = event.target as Node;
 
@@ -150,7 +161,7 @@ export default function EntryCard({
         return () => {
             document.removeEventListener('click', handleClickOutside);
         };
-    }, []);
+    }, [isOpen, isCollectionOpen]);
 
     const handleStatusChange = async (newStatus: FlatEntry['readingStatus']) => {
         if (newStatus === currentStatus) {
@@ -571,3 +582,16 @@ export default function EntryCard({
         </>
     );
 }
+
+type EntryCardProps = Parameters<typeof EntryCard>[0];
+
+export default memo(EntryCard, (prev: EntryCardProps, next: EntryCardProps) =>
+    prev.entry === next.entry &&
+    prev.scrollPositionKey === next.scrollPositionKey &&
+    prev.fromPath === next.fromPath &&
+    prev.onDelete === next.onDelete &&
+    prev.hideCollectionPill === next.hideCollectionPill &&
+    prev.selectionMode?.enabled === next.selectionMode?.enabled &&
+    prev.selectionMode?.isSelected === next.selectionMode?.isSelected &&
+    prev.selectionMode?.onToggle === next.selectionMode?.onToggle
+);
