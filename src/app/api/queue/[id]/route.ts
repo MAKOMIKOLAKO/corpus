@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prismaWithRetry';
 import { getCurrentUserId } from '@/lib/session';
 
+export const dynamic = 'force-dynamic';
+
 export async function GET(
   request: NextRequest,
   { params }: { params: { id: string } }
@@ -39,7 +41,8 @@ export async function DELETE(
     }
 
     const item = await prisma.queueItem.findUnique({
-      where: { id: params.id }
+      where: { id: params.id },
+      select: { userId: true, status: true }
     });
 
     if (!item || item.userId !== userId) {
@@ -58,20 +61,17 @@ export async function DELETE(
         where: { id: params.id },
       });
 
-      const remainingItems = await tx.queueItem.findMany({
-        where: {
-          userId,
-          status: 'PENDING',
-        },
-        orderBy: { createdAt: 'asc' },
-      });
-
-      for (let i = 0; i < remainingItems.length; i++) {
-        await tx.queueItem.update({
-          where: { id: remainingItems[i].id },
-          data: { position: i + 1 },
-        });
-      }
+      // Renumber remaining PENDING items in one statement instead of one UPDATE per row.
+      await tx.$executeRaw`
+        UPDATE "QueueItem" AS q
+        SET "position" = r.rn
+        FROM (
+          SELECT "id", ROW_NUMBER() OVER (ORDER BY "createdAt" ASC, "id" ASC)::int AS rn
+          FROM "QueueItem"
+          WHERE "userId" = ${userId} AND "status" = 'PENDING'
+        ) AS r
+        WHERE q."id" = r."id" AND q."position" IS DISTINCT FROM r.rn
+      `;
     });
 
     return NextResponse.json({ success: true });

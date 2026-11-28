@@ -57,3 +57,7 @@ coverage/
 
 # Internal architecture notes (not for public repo)
 ARCHITECTURE.md
+
+# Python bytecode
+__pycache__/
+*.pyc

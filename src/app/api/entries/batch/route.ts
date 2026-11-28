@@ -2,7 +2,6 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prismaWithRetry';
 import { getCurrentUserId } from '@/lib/session';
 import { canUseBatchActions } from '@/lib/plans';
-import { removeEntryForUser } from '@/lib/globalEntryService';
 
 function normalizeReadingStatus(value: string) {
   if (value === 'READING') return 'IN_PROGRESS';
@@ -17,14 +16,23 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const { userEntryIds, action, payload } = await request.json();
+    let body: any;
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+    }
+    const { userEntryIds, action, payload } = body ?? {};
 
-    // Support legacy entryIds for backward compatibility
-    const entryIds = userEntryIds;
-
-    if (!Array.isArray(entryIds) || entryIds.length === 0) {
+    if (
+      !Array.isArray(userEntryIds) ||
+      userEntryIds.length === 0 ||
+      !userEntryIds.every((id: unknown) => typeof id === 'string')
+    ) {
       return NextResponse.json({ error: 'userEntryIds array is required' }, { status: 400 });
     }
+
+    const entryIds: string[] = Array.from(new Set(userEntryIds));
 
     const user = await prisma.user.findUnique({
       where: { id: userId },
@@ -40,13 +48,12 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: reason }, { status: 403 });
     }
 
-    // Verify ownership of all UserEntries
     const userEntries = await prisma.userEntry.findMany({
       where: {
         id: { in: entryIds },
         userId
       },
-      select: { id: true }
+      select: { id: true, globalEntryId: true }
     });
 
     if (userEntries.length !== entryIds.length) {
@@ -57,15 +64,24 @@ export async function POST(request: NextRequest) {
     let deletedIds: string[] = [];
 
     if (action === 'DELETE' || action === 'delete') {
-      for (const id of entryIds) {
-        try {
-          await removeEntryForUser(userId, id);
-          deletedIds.push(id);
-          affected++;
-        } catch (error) {
-          console.error(`[api/entries/batch DELETE] Failed to delete userEntry ${id}:`, error);
-        }
-      }
+      // Same bookkeeping as removeEntryForUser, but set-based so large
+      // selections don't cost four sequential queries per entry.
+      const globalEntryIds = userEntries.map((ue) => ue.globalEntryId);
+      const [deleted] = await prisma.$transaction([
+        prisma.userEntry.deleteMany({
+          where: { id: { in: entryIds }, userId }
+        }),
+        prisma.globalEntry.updateMany({
+          where: { id: { in: globalEntryIds } },
+          data: { saveCount: { decrement: 1 } }
+        }),
+        prisma.user.update({
+          where: { id: userId },
+          data: { entriesCount: { decrement: userEntries.length } }
+        }),
+      ]);
+      deletedIds = userEntries.map((ue) => ue.id);
+      affected = deleted.count;
     }
 
     else if (action === 'UPDATE_STATUS' || action === 'update_status') {
@@ -93,9 +109,10 @@ export async function POST(request: NextRequest) {
           id: collectionId,
           OR: [
             { userId },
-            { members: { some: { userId, status: 'ACCEPTED' } } }
+            { members: { some: { userId, status: 'ACCEPTED', role: { in: ['CONTRIBUTOR', 'ADMIN'] } } } }
           ]
-        }
+        },
+        select: { id: true }
       });
       if (!collection) {
         return NextResponse.json({ error: 'Collection not found or access denied' }, { status: 403 });

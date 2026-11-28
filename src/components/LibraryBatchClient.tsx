@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
+import dynamic from 'next/dynamic';
 import { useRouter } from 'next/navigation';
 import {
   Trash2,
@@ -10,8 +11,9 @@ import {
   FolderPlus,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Plan } from '@prisma/client';
-import BibliographyGenerateDialog from './BibliographyGenerateDialog';
+import type { Plan } from '@prisma/client';
+
+const BibliographyGenerateDialog = dynamic(() => import('./BibliographyGenerateDialog'), { ssr: false });
 
 interface LibraryBatchClientProps {
   user: {
@@ -34,6 +36,7 @@ export default function LibraryBatchClient({ user, allEntryIds = [], onBatchDele
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [isProcessing, setIsProcessing] = useState(false);
   const [showBibliographyDialog, setShowBibliographyDialog] = useState(false);
+  const [hasOpenedBibliographyDialog, setHasOpenedBibliographyDialog] = useState(false);
   const [visibleEntriesCount, setVisibleEntriesCount] = useState(Math.max(user.entriesCount, 0));
 
   useEffect(() => {
@@ -45,11 +48,11 @@ export default function LibraryBatchClient({ user, allEntryIds = [], onBatchDele
     setSelectedIds([]);
   };
 
-  const toggleSelection = (id: string) => {
+  const toggleSelection = useCallback((id: string) => {
     setSelectedIds(prev =>
       prev.includes(id) ? prev.filter(i => i !== id) : [...prev, id]
     );
-  };
+  }, []);
 
   const selectAllVisible = () => {
     if (allEntryIds.length === 0) return;
@@ -74,6 +77,7 @@ export default function LibraryBatchClient({ user, allEntryIds = [], onBatchDele
     if (!hasValidBibliographySelection) {
       return;
     }
+    setHasOpenedBibliographyDialog(true);
     setShowBibliographyDialog(true);
   };
 
@@ -204,11 +208,13 @@ export default function LibraryBatchClient({ user, allEntryIds = [], onBatchDele
         </div>
       </div>
 
-      <BibliographyGenerateDialog
-        isOpen={showBibliographyDialog}
-        onClose={() => setShowBibliographyDialog(false)}
-        userEntryIds={selectedIds}
-      />
+      {hasOpenedBibliographyDialog && (
+        <BibliographyGenerateDialog
+          isOpen={showBibliographyDialog}
+          onClose={() => setShowBibliographyDialog(false)}
+          userEntryIds={selectedIds}
+        />
+      )}
 
       {children({ isSelectionMode, selectedIds, toggleSelection })}
     </div>

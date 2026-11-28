@@ -25,6 +25,9 @@ const STOPWORDS = new Set([
 ])
 
 const ARXIV_API_BASE = 'https://export.arxiv.org/api/query'
+// arXiv asks clients to keep request rates low; identical discover queries are
+// served from the Next data cache for an hour (only 200 responses are cached).
+const ARXIV_REVALIDATE_SECONDS = 60 * 60
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
 
 export function extractKeywords(texts: string[]): string[] {
@@ -155,6 +158,7 @@ async function fetchArxivQuery(searchQuery: string, maxResults: number): Promise
     const response = await fetch(url, {
       headers: { 'User-Agent': USER_AGENT },
       signal: AbortSignal.timeout(15000),
+      next: { revalidate: ARXIV_REVALIDATE_SECONDS },
     })
 
     if (!response.ok) {

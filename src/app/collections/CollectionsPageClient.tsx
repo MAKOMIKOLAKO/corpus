@@ -36,13 +36,6 @@ interface Collection {
     isOwner?: boolean;
     userRole?: 'OWNER' | 'VIEWER' | 'CONTRIBUTOR' | 'ADMIN';
     members?: any[];
-    isPublic?: boolean;
-    publicViewCount?: number;
-    publicDescription?: string | null;
-    user?: {
-        name?: string | null;
-        username?: string | null;
-    } | null;
     isDiscovery?: boolean;
     metadata?: any;
     entries?: Array<{
@@ -55,6 +48,33 @@ interface Collection {
         entries: number;
         members?: number;
     };
+}
+
+interface CollectionsResponse {
+    owned: any[];
+    member: any[];
+}
+
+function toCollectionList(data: CollectionsResponse): Collection[] {
+    const transformCollection = (c: any) => ({
+        ...c,
+        entries: c.userEntryCollections?.map((uec: any) => ({
+            entry: {
+                id: uec.userEntry.globalEntry.id,
+                title: uec.userEntry.globalEntry.title
+            }
+        })) || [],
+        entryCount: c.entryCount ?? c._count?.userEntryCollections ?? c._count?.entries ?? 0,
+        memberCount: c.memberCount ?? c.members?.length ?? c._count?.members ?? 0,
+    });
+    return [
+        ...data.owned.map((c: any) => ({ ...transformCollection(c), isOwner: true, userRole: 'OWNER' as const })),
+        ...data.member.map((c: any) => ({ ...transformCollection(c), isOwner: false, userRole: c.userRole || 'VIEWER' as const }))
+    ];
+}
+
+function firstOwnCollectionId(collections: Collection[]): string | null {
+    return collections.find((c) => !c.isDiscovery)?.id ?? null;
 }
 
 const STATUS_TABS = [
@@ -149,10 +169,16 @@ function CollectionRightPanel({ collectionId, collectionName }: { collectionId: 
     );
 }
 
-export default function CollectionsPage() {
-    const [collections, setCollections] = useState<Collection[]>([]);
-    const [invites, setInvites] = useState<CollectionInvite[]>([]);
-    const [loading, setLoading] = useState(true);
+export default function CollectionsPage({
+    initialCollections,
+    initialInvites,
+}: {
+    initialCollections: CollectionsResponse | null;
+    initialInvites: CollectionInvite[] | null;
+}) {
+    const [collections, setCollections] = useState<Collection[]>(() => initialCollections ? toCollectionList(initialCollections) : []);
+    const [invites, setInvites] = useState<CollectionInvite[]>(initialInvites ?? []);
+    const [loading, setLoading] = useState(!initialCollections);
     const [showCreateModal, setShowCreateModal] = useState(false);
     const [newCollection, setNewCollection] = useState({ name: '', description: '' });
     const [creating, setCreating] = useState(false);
@@ -166,7 +192,7 @@ export default function CollectionsPage() {
     const [updating, setUpdating] = useState(false);
     const [editFormError, setEditFormError] = useState<string | null>(null);
     const [editTouched, setEditTouched] = useState<{ name: boolean; description: boolean }>({ name: false, description: false });
-    const [activeCollectionId, setActiveCollectionId] = useState<string | null>(null);
+    const [activeCollectionId, setActiveCollectionId] = useState<string | null>(() => firstOwnCollectionId(collections));
     const { data: session } = useSession();
     const router = useRouter();
 
@@ -203,28 +229,10 @@ export default function CollectionsPage() {
             const response = await fetch('/api/collections');
             if (response.ok) {
                 const data = await response.json();
-                const transformCollection = (c: any) => ({
-                    ...c,
-                    entries: c.userEntryCollections?.map((uec: any) => ({
-                        entry: {
-                            id: uec.userEntry.globalEntry.id,
-                            title: uec.userEntry.globalEntry.title
-                        }
-                    })) || [],
-                    entryCount: c.entryCount ?? c._count?.userEntryCollections ?? c._count?.entries ?? 0,
-                    memberCount: c.memberCount ?? c.members?.length ?? c._count?.members ?? 0,
-                });
-                const collectionsWithOwnership = [
-                    ...data.owned.map((c: any) => ({ ...transformCollection(c), isOwner: true, userRole: 'OWNER' as const })),
-                    ...data.member.map((c: any) => ({ ...transformCollection(c), isOwner: false, userRole: c.userRole || 'VIEWER' as const }))
-                ];
+                const collectionsWithOwnership = toCollectionList(data);
                 if (isCancelled?.()) return;
                 setCollections(collectionsWithOwnership);
-                // Auto-select first collection
-                if (collectionsWithOwnership.length > 0 && !activeCollectionId) {
-                    const firstMine = collectionsWithOwnership.filter((c: any) => !c.isDiscovery)[0];
-                    if (firstMine) setActiveCollectionId(firstMine.id);
-                }
+                setActiveCollectionId((current) => current ?? firstOwnCollectionId(collectionsWithOwnership));
             }
         } catch (error) {
             if (isCancelled?.()) return;
@@ -236,15 +244,17 @@ export default function CollectionsPage() {
     }, []);
 
     useEffect(() => {
+        if (initialCollections && initialInvites) return;
         let cancelled = false;
         Promise.all([
-            fetchCollections(() => cancelled),
-            fetchInvites(() => cancelled)
+            initialCollections ? undefined : fetchCollections(() => cancelled),
+            initialInvites ? undefined : fetchInvites(() => cancelled)
         ]);
 
         return () => {
             cancelled = true;
         };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [fetchCollections, fetchInvites]);
 
     // Close dropdowns when clicking outside
@@ -489,8 +499,8 @@ export default function CollectionsPage() {
                 </button>
             </div>
 
-            {/* Desktop: two-panel layout */}
-            <div className="hidden md:flex" style={{ height: 'calc(100vh - 140px)', overflow: 'hidden' }}>
+            {/* Desktop: two-panel layout; mobile: entry list below pills */}
+            <div className="md:flex md:h-[calc(100vh-140px)] md:overflow-hidden">
                 {/* Left sidebar */}
                 <div className="hidden md:flex flex-col" style={{ width: '260px', flexShrink: 0, borderRight: '1px solid #e8e4d8', overflowY: 'auto', background: '#f0ede4', paddingTop: '12px' }}>
                     <div style={{ padding: '0 16px 8px', fontSize: '11px', color: '#7a8e86', letterSpacing: '0.06em', textTransform: 'uppercase' }}>
@@ -582,14 +592,6 @@ export default function CollectionsPage() {
                 </div>
 
                 {/* Right panel */}
-                <CollectionRightPanel
-                    collectionId={activeCollectionId}
-                    collectionName={activeCollection?.name ?? ''}
-                />
-            </div>
-
-            {/* Mobile: entry list below pills */}
-            <div className="md:hidden">
                 <CollectionRightPanel
                     collectionId={activeCollectionId}
                     collectionName={activeCollection?.name ?? ''}

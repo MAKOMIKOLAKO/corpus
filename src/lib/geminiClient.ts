@@ -8,34 +8,25 @@ const prismaDynamic = prisma as typeof prisma & {
   };
 };
 
+const DEFAULT_TIMEOUT_MS = 60_000;
+
 type GeminiGenerateRequest = {
   model: string;
   prompt: string;
   systemPrompt?: string;
   temperature?: number;
   maxOutputTokens?: number;
+  thinkingBudget?: number;
+  timeoutMs?: number;
   feature: string;
   userId?: string | null;
   responseMimeType?: string;
 };
 
-type GeminiEmbeddingRequest = {
-  model: string;
-  text: string;
-  feature: string;
-  userId?: string | null;
-};
-
-type GeminiBatchEmbeddingRequest = {
-  model: string;
-  texts: string[];
-  feature: string;
-  userId?: string | null;
-};
-
 type UsageMetadata = {
   promptTokenCount?: number;
   candidatesTokenCount?: number;
+  thoughtsTokenCount?: number;
   totalTokenCount?: number;
 };
 
@@ -51,10 +42,13 @@ export function estimateTokens(text: string): number {
   return Math.ceil(text.length / 4);
 }
 
+// Thinking tokens are billed at the output rate but reported separately from candidatesTokenCount.
 function extractUsage(usageMetadata: UsageMetadata | undefined, promptText: string, outputText: string) {
   const estimated = !usageMetadata;
   const inputTokens = usageMetadata?.promptTokenCount ?? estimateTokens(promptText);
-  const outputTokens = usageMetadata?.candidatesTokenCount ?? estimateTokens(outputText);
+  const outputTokens = usageMetadata
+    ? (usageMetadata.candidatesTokenCount ?? 0) + (usageMetadata.thoughtsTokenCount ?? 0)
+    : estimateTokens(outputText);
   const totalTokens = usageMetadata?.totalTokenCount ?? inputTokens + outputTokens;
   return {
     inputTokens,
@@ -129,18 +123,22 @@ export async function callGemini({
   systemPrompt,
   temperature = 0,
   maxOutputTokens,
+  thinkingBudget,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
   feature,
   userId,
   responseMimeType,
 }: GeminiGenerateRequest): Promise<string> {
   const startedAt = Date.now();
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${getGeminiApiKey()}`;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+  const promptText = `${systemPrompt ?? ''}\n${prompt}`;
   const requestBody: Record<string, unknown> = {
     contents: [{ role: 'user', parts: [{ text: prompt }] }],
     generationConfig: {
       temperature,
       ...(typeof maxOutputTokens === 'number' ? { maxOutputTokens } : {}),
       ...(responseMimeType ? { response_mime_type: responseMimeType } : {}),
+      ...(typeof thinkingBudget === 'number' ? { thinkingConfig: { thinkingBudget } } : {}),
     },
   };
 
@@ -148,32 +146,42 @@ export async function callGemini({
     requestBody.systemInstruction = { parts: [{ text: systemPrompt }] };
   }
 
+  const recordFailure = (errorMessage: string, durationMs: number, usageMetadata?: UsageMetadata) => {
+    const usage = extractUsage(usageMetadata, promptText, '');
+    const cost = computeCost(model, usage.inputTokens, usage.outputTokens);
+    recordGeminiApiCall({
+      userId,
+      feature,
+      model,
+      inputTokens: usage.inputTokens,
+      outputTokens: usage.outputTokens,
+      totalTokens: usage.totalTokens,
+      inputCost: cost.inputCost,
+      outputCost: cost.outputCost,
+      totalCost: cost.totalCost,
+      success: false,
+      errorMessage,
+      durationMs,
+    });
+    logGeminiError({ feature, model, error: errorMessage, userId });
+  };
+
+  let failureRecorded = false;
+
   try {
     const response = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': getGeminiApiKey() },
       body: JSON.stringify(requestBody),
+      signal: AbortSignal.timeout(timeoutMs),
     });
 
     const durationMs = Date.now() - startedAt;
 
     if (!response.ok) {
       const errorMessage = await response.text();
-      recordGeminiApiCall({
-        userId,
-        feature,
-        model,
-        inputTokens: estimateTokens(`${systemPrompt ?? ''}\n${prompt}`),
-        outputTokens: 0,
-        totalTokens: estimateTokens(`${systemPrompt ?? ''}\n${prompt}`),
-        inputCost: computeCost(model, estimateTokens(`${systemPrompt ?? ''}\n${prompt}`), 0).inputCost,
-        outputCost: 0,
-        totalCost: computeCost(model, estimateTokens(`${systemPrompt ?? ''}\n${prompt}`), 0).totalCost,
-        success: false,
-        errorMessage,
-        durationMs,
-      });
-      logGeminiError({ feature, model, error: errorMessage, userId });
+      recordFailure(errorMessage, durationMs);
+      failureRecorded = true;
       throw new Error(`Gemini API error ${response.status}: ${errorMessage}`);
     }
 
@@ -181,25 +189,12 @@ export async function callGemini({
     const text: string = data?.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
     if (!text) {
       const errorMessage = 'Gemini returned empty response';
-      recordGeminiApiCall({
-        userId,
-        feature,
-        model,
-        inputTokens: estimateTokens(`${systemPrompt ?? ''}\n${prompt}`),
-        outputTokens: 0,
-        totalTokens: estimateTokens(`${systemPrompt ?? ''}\n${prompt}`),
-        inputCost: computeCost(model, estimateTokens(`${systemPrompt ?? ''}\n${prompt}`), 0).inputCost,
-        outputCost: 0,
-        totalCost: computeCost(model, estimateTokens(`${systemPrompt ?? ''}\n${prompt}`), 0).totalCost,
-        success: false,
-        errorMessage,
-        durationMs,
-      });
-      logGeminiError({ feature, model, error: errorMessage, userId });
+      recordFailure(errorMessage, durationMs, data?.usageMetadata);
+      failureRecorded = true;
       throw new Error(errorMessage);
     }
 
-    const usage = extractUsage(data?.usageMetadata, `${systemPrompt ?? ''}\n${prompt}`, text);
+    const usage = extractUsage(data?.usageMetadata, promptText, text);
     const cost = computeCost(model, usage.inputTokens, usage.outputTokens);
     recordGeminiApiCall({
       userId,
@@ -228,226 +223,10 @@ export async function callGemini({
 
     return text.trim();
   } catch (error) {
-    if (error instanceof Error && error.message.startsWith('Gemini API error')) {
-      throw error;
+    if (!failureRecorded) {
+      const errorMessage = error instanceof Error ? error.message : 'Unknown Gemini error';
+      recordFailure(errorMessage, Date.now() - startedAt);
     }
-
-    const durationMs = Date.now() - startedAt;
-    const errorMessage = error instanceof Error ? error.message : 'Unknown Gemini error';
-    const estimatedInputTokens = estimateTokens(`${systemPrompt ?? ''}\n${prompt}`);
-    const cost = computeCost(model, estimatedInputTokens, 0);
-    recordGeminiApiCall({
-      userId,
-      feature,
-      model,
-      inputTokens: estimatedInputTokens,
-      outputTokens: 0,
-      totalTokens: estimatedInputTokens,
-      inputCost: cost.inputCost,
-      outputCost: cost.outputCost,
-      totalCost: cost.totalCost,
-      success: false,
-      errorMessage,
-      durationMs,
-    });
-    logGeminiError({ feature, model, error: errorMessage, userId });
-    throw error;
-  }
-}
-
-export async function callGeminiEmbedding({ model, text, feature, userId }: GeminiEmbeddingRequest): Promise<number[]> {
-  const startedAt = Date.now();
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:embedContent?key=${getGeminiApiKey()}`;
-
-  try {
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        content: { parts: [{ text }] },
-      }),
-    });
-
-    const durationMs = Date.now() - startedAt;
-
-    if (!response.ok) {
-      const errorMessage = await response.text();
-      const inputTokens = estimateTokens(text);
-      const cost = computeCost(model, inputTokens, 0);
-      recordGeminiApiCall({
-        userId,
-        feature,
-        model,
-        inputTokens,
-        outputTokens: 0,
-        totalTokens: inputTokens,
-        inputCost: cost.inputCost,
-        outputCost: cost.outputCost,
-        totalCost: cost.totalCost,
-        success: false,
-        errorMessage,
-        durationMs,
-      });
-      logGeminiError({ feature, model, error: errorMessage, userId });
-      throw new Error(`Gemini embedding error [${model}] ${response.status}: ${errorMessage}`);
-    }
-
-    const data = await response.json();
-    const values: number[] = data?.embedding?.values;
-    if (!values || values.length === 0) {
-      throw new Error(`Gemini returned empty embedding for model [${model}]`);
-    }
-
-    const usage = extractUsage(data?.usageMetadata, text, '');
-    const cost = computeCost(model, usage.inputTokens, 0);
-    recordGeminiApiCall({
-      userId,
-      feature,
-      model,
-      inputTokens: usage.inputTokens,
-      outputTokens: 0,
-      totalTokens: usage.totalTokens || usage.inputTokens,
-      inputCost: cost.inputCost,
-      outputCost: 0,
-      totalCost: cost.totalCost,
-      success: true,
-      durationMs,
-    });
-    logGeminiCall({
-      feature,
-      model,
-      inputTokens: usage.inputTokens,
-      outputTokens: 0,
-      totalCost: cost.totalCost,
-      durationMs,
-      userId,
-      success: true,
-      estimated: usage.estimated,
-    });
-
-    return values;
-  } catch (error) {
-    const durationMs = Date.now() - startedAt;
-    const errorMessage = error instanceof Error ? error.message : 'Unknown Gemini embedding error';
-    const inputTokens = estimateTokens(text);
-    const cost = computeCost(model, inputTokens, 0);
-    recordGeminiApiCall({
-      userId,
-      feature,
-      model,
-      inputTokens,
-      outputTokens: 0,
-      totalTokens: inputTokens,
-      inputCost: cost.inputCost,
-      outputCost: 0,
-      totalCost: cost.totalCost,
-      success: false,
-      errorMessage,
-      durationMs,
-    });
-    logGeminiError({ feature, model, error: errorMessage, userId });
-    throw error;
-  }
-}
-
-export async function callGeminiBatchEmbeddings({ model, texts, feature, userId }: GeminiBatchEmbeddingRequest): Promise<number[][]> {
-  const startedAt = Date.now();
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:batchEmbedContents?key=${getGeminiApiKey()}`;
-  const truncatedTexts = texts.map((value) => value);
-  const requests = truncatedTexts.map((value) => ({
-    model: `models/${model}`,
-    content: { parts: [{ text: value }] },
-  }));
-
-  try {
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ requests }),
-    });
-
-    const durationMs = Date.now() - startedAt;
-
-    if (!response.ok) {
-      const errorMessage = await response.text();
-      const inputTokens = truncatedTexts.reduce((sum, value) => sum + estimateTokens(value), 0);
-      const cost = computeCost(model, inputTokens, 0);
-      recordGeminiApiCall({
-        userId,
-        feature,
-        model,
-        inputTokens,
-        outputTokens: 0,
-        totalTokens: inputTokens,
-        inputCost: cost.inputCost,
-        outputCost: 0,
-        totalCost: cost.totalCost,
-        success: false,
-        errorMessage,
-        durationMs,
-      });
-      logGeminiError({ feature, model, error: errorMessage, userId });
-      throw new Error(`Gemini batch embedding error [${model}] ${response.status}: ${errorMessage}`);
-    }
-
-    const data = await response.json();
-    const embeddings: Array<{ values: number[] }> = data?.embeddings ?? [];
-    if (embeddings.length !== texts.length) {
-      throw new Error(`Embedding count mismatch for [${model}]: expected ${texts.length}, got ${embeddings.length}`);
-    }
-
-    const promptText = truncatedTexts.join('\n');
-    const usage = extractUsage(data?.usageMetadata, promptText, '');
-    const fallbackInputTokens = truncatedTexts.reduce((sum, value) => sum + estimateTokens(value), 0);
-    const inputTokens = usage.estimated ? fallbackInputTokens : usage.inputTokens;
-    const totalTokens = usage.estimated ? fallbackInputTokens : usage.totalTokens;
-    const cost = computeCost(model, inputTokens, 0);
-    recordGeminiApiCall({
-      userId,
-      feature,
-      model,
-      inputTokens,
-      outputTokens: 0,
-      totalTokens,
-      inputCost: cost.inputCost,
-      outputCost: 0,
-      totalCost: cost.totalCost,
-      success: true,
-      durationMs,
-    });
-    logGeminiCall({
-      feature,
-      model,
-      inputTokens,
-      outputTokens: 0,
-      totalCost: cost.totalCost,
-      durationMs,
-      userId,
-      success: true,
-      estimated: usage.estimated,
-    });
-
-    return embeddings.map((embedding) => embedding.values);
-  } catch (error) {
-    const durationMs = Date.now() - startedAt;
-    const errorMessage = error instanceof Error ? error.message : 'Unknown Gemini batch embedding error';
-    const inputTokens = truncatedTexts.reduce((sum, value) => sum + estimateTokens(value), 0);
-    const cost = computeCost(model, inputTokens, 0);
-    recordGeminiApiCall({
-      userId,
-      feature,
-      model,
-      inputTokens,
-      outputTokens: 0,
-      totalTokens: inputTokens,
-      inputCost: cost.inputCost,
-      outputCost: 0,
-      totalCost: cost.totalCost,
-      success: false,
-      errorMessage,
-      durationMs,
-    });
-    logGeminiError({ feature, model, error: errorMessage, userId });
     throw error;
   }
 }

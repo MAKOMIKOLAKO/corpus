@@ -21,17 +21,39 @@ interface LibraryFilters {
   sortOrder?: string
 }
 
-export function useLibrary(filters: LibraryFilters = {}) {
-  const [state, setState] = useState<LibraryState>({
-    entries: [],
-    total: 0,
-    loading: true,
-    error: null,
-    hasMore: false,
-    page: 1
-  })
+export interface LibraryInitialData {
+  entries: FlatEntry[]
+  total: number
+  hasMore: boolean
+}
+
+// The Next router cache (30s for dynamic pages, plus back/forward) can remount
+// a page with the same server payload object; when that happens the payload may
+// predate mutations made since, so it is revalidated on the client.
+const seenInitialData = new WeakSet<LibraryInitialData>()
+
+export function useLibrary(filters: LibraryFilters = {}, initialData?: LibraryInitialData) {
+  const [state, setState] = useState<LibraryState>(() => initialData
+    ? {
+        entries: initialData.entries,
+        total: initialData.total,
+        loading: false,
+        error: null,
+        hasMore: initialData.hasMore,
+        page: 1
+      }
+    : {
+        entries: [],
+        total: 0,
+        loading: true,
+        error: null,
+        hasMore: false,
+        page: 1
+      })
 
   const requestIdRef = useRef(0)
+  const appliedInitialRef = useRef<LibraryInitialData | undefined>(initialData)
+  const appliedQueryRef = useRef<string | null>(null)
 
   const queryBase = useMemo(() => {
     const params = new URLSearchParams()
@@ -62,6 +84,9 @@ export function useLibrary(filters: LibraryFilters = {}) {
 
       const response = await fetch(`/api/entries?${params}`)
       const data = await response.json()
+      if (!response.ok || !Array.isArray(data?.entries)) {
+        throw new Error(data?.error || 'Failed to load entries')
+      }
 
       if (requestId !== requestIdRef.current) {
         return
@@ -84,12 +109,55 @@ export function useLibrary(filters: LibraryFilters = {}) {
   }, [queryBase])
 
   useEffect(() => {
-    fetchEntries(1, false)
-  }, [fetchEntries])
+    if (!initialData) {
+      fetchEntries(1, false)
+      return
+    }
+
+    // Server-provided first page: skip the client fetch. A new payload for the
+    // same query (router.refresh) refreshes loaded rows in place instead of
+    // collapsing the list back to page one.
+    const queryKey = queryBase.toString()
+    if (appliedQueryRef.current === null) {
+      appliedQueryRef.current = queryKey
+      if (seenInitialData.has(initialData)) {
+        fetchEntries(1, false)
+      } else {
+        seenInitialData.add(initialData)
+      }
+      return
+    }
+    if (appliedInitialRef.current === initialData) return
+    seenInitialData.add(initialData)
+
+    const isSameQuery = appliedQueryRef.current === queryKey
+    appliedInitialRef.current = initialData
+    appliedQueryRef.current = queryKey
+
+    if (!isSameQuery) {
+      requestIdRef.current++
+      setState({
+        entries: initialData.entries,
+        total: initialData.total,
+        loading: false,
+        error: null,
+        hasMore: initialData.hasMore,
+        page: 1
+      })
+      return
+    }
+
+    const fresh = new Map(initialData.entries.map(e => [e.id, e]))
+    setState(s => ({
+      ...s,
+      entries: s.entries.map(e => fresh.get(e.id) ?? e),
+      total: initialData.total
+    }))
+  }, [fetchEntries, queryBase, initialData])
 
   const loadMore = () => fetchEntries(state.page + 1, true)
 
-  const removeEntry = (userEntryId: string) => {
+  const removeEntry = useCallback((userEntryId: string) => {
     setState(s => ({
       ...s,
       entries: s.entries.filter(e => e.id !== userEntryId),
@@ -97,9 +165,9 @@ export function useLibrary(filters: LibraryFilters = {}) {
         ? Math.max(s.total - 1, 0)
         : s.total
     }))
-  }
+  }, [])
 
-  const removeEntries = (userEntryIds: string[]) => {
+  const removeEntries = useCallback((userEntryIds: string[]) => {
     if (userEntryIds.length === 0) return
 
     const ids = new Set(userEntryIds)
@@ -113,7 +181,7 @@ export function useLibrary(filters: LibraryFilters = {}) {
         total: Math.max(s.total - removedCount, 0)
       }
     })
-  }
+  }, [])
 
   const updateEntry = (userEntryId: string, updates: Partial<FlatEntry>) => {
     setState(s => ({

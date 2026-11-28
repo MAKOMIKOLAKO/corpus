@@ -88,19 +88,22 @@ export async function saveEntryForUser(
         metadata: input.metadata || undefined,
         addedVia: options?.addedVia ?? 'manual',
         saveCount: 0,
-      }
+      },
+      select: { id: true }
     })
     globalEntryId = globalEntry.id
     wasGlobalNew = true
   }
 
-  // Step 3: Check if user already has this entry
-  const existingUserEntry = await prisma.userEntry.findUnique({
-    where: {
-      userId_globalEntryId: { userId, globalEntryId }
-    },
-    select: { id: true }
-  })
+  // Step 3: Check if user already has this entry (impossible for a GlobalEntry created just now)
+  const existingUserEntry = wasGlobalNew
+    ? null
+    : await prisma.userEntry.findUnique({
+        where: {
+          userId_globalEntryId: { userId, globalEntryId }
+        },
+        select: { id: true }
+      })
 
   if (existingUserEntry) {
     // User already has this entry — idempotent, return existing
@@ -122,32 +125,35 @@ export async function saveEntryForUser(
       addedVia: options?.addedVia ?? 'manual',
       addedByQueryId: options?.addedByQueryId ?? null,
       notes: options?.notes ?? null,
-    }
+    },
+    select: { id: true }
   })
 
-  // Step 5: Increment saveCount on GlobalEntry
-  await prisma.globalEntry.update({
-    where: { id: globalEntryId },
-    data: { saveCount: { increment: 1 } }
-  })
-
-  // Step 6: Update user's entriesCount denormalized field
-  await prisma.user.update({
-    where: { id: userId },
-    data: { entriesCount: { increment: 1 } }
-  })
-
-  // Step 7: Link to collection if provided
-  if (options?.collectionId) {
-    await prisma.userEntryCollection.create({
-      data: {
-        userEntryId: userEntry.id,
-        collectionId: options.collectionId,
-      }
-    }).catch(() => {
-      // Ignore P2002 unique constraint — already in collection
-    })
-  }
+  // Steps 5-7 touch independent rows, so run them concurrently:
+  // saveCount on GlobalEntry, the user's denormalized entriesCount, and the optional collection link.
+  const collectionId = options?.collectionId
+  await Promise.all([
+    prisma.globalEntry.update({
+      where: { id: globalEntryId },
+      data: { saveCount: { increment: 1 } },
+      select: { id: true }
+    }),
+    prisma.user.update({
+      where: { id: userId },
+      data: { entriesCount: { increment: 1 } },
+      select: { id: true }
+    }),
+    collectionId
+      ? prisma.userEntryCollection.create({
+          data: {
+            userEntryId: userEntry.id,
+            collectionId,
+          }
+        }).catch(() => {
+          // Ignore P2002 unique constraint — already in collection
+        })
+      : null,
+  ])
 
   return {
     userEntryId: userEntry.id,
@@ -181,66 +187,17 @@ export async function removeEntryForUser(
     where: { id: userEntryId }
   })
 
-  // Decrement saveCount (never below 0)
-  await prisma.globalEntry.update({
-    where: { id: userEntry.globalEntryId! },
-    data: { saveCount: { decrement: 1 } }
-  })
-
-  // Update user's denormalized count
-  await prisma.user.update({
-    where: { id: userId },
-    data: { entriesCount: { decrement: 1 } }
-  })
-}
-
-/**
- * Create or find a GlobalEntry without creating a UserEntry.
- * Used for RSS ingestion where entries should appear in the RSS feed
- * but not automatically added to the user's library.
- */
-export async function createGlobalEntryOnly(
-  input: GlobalEntryInput
-): Promise<{ globalEntryId: string; wasNew: boolean }> {
-  // Step 1: Compute deduplication keys
-  const keys = getDeduplicationKeys({
-    doi: input.doi,
-    isbn: input.isbn?.[0] || null,
-    title: input.title,
-    authors: input.authors,
-    year: input.year,
-    url: input.url,
-  })
-
-  // Step 2: Find existing GlobalEntry or create new one
-  let globalEntryId = await findExistingGlobalEntry(prisma, keys)
-
-  if (globalEntryId) {
-    return { globalEntryId, wasNew: false }
-  }
-
-  // Create new GlobalEntry
-  const globalEntry = await prisma.globalEntry.create({
-    data: {
-      doi: keys.doi,
-      isbn: keys.isbn,
-      normalizedTitle: keys.normalizedTitle,
-      normalizedFirstAuthor: keys.normalizedFirstAuthor,
-      publicationYear: keys.publicationYear,
-      canonicalUrl: keys.canonicalUrl,
-      contentHash: keys.contentHash,
-      title: input.title,
-      authors: input.authors,
-      year: input.year,
-      abstract: input.abstract,
-      source: input.source,
-      url: input.url,
-      rawContentType: input.rawContentType,
-      metadata: input.metadata || undefined,
-      addedVia: input.addedVia ?? 'manual',
-      saveCount: 0,
-    }
-  })
-
-  return { globalEntryId: globalEntry.id, wasNew: true }
+  // Decrement saveCount and the user's denormalized count concurrently (independent rows)
+  await Promise.all([
+    prisma.globalEntry.update({
+      where: { id: userEntry.globalEntryId! },
+      data: { saveCount: { decrement: 1 } },
+      select: { id: true }
+    }),
+    prisma.user.update({
+      where: { id: userId },
+      data: { entriesCount: { decrement: 1 } },
+      select: { id: true }
+    }),
+  ])
 }

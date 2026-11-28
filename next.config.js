@@ -10,7 +10,7 @@ const corsOrigin =
 const csp =
   "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://js.stripe.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https: blob:; connect-src 'self' https://api.stripe.com https://vitals.vercel-insights.com; frame-src https://js.stripe.com; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests";
 
-function securityHeadersNoCsp() {
+function securityHeaders() {
   return [
     { key: 'X-Frame-Options', value: 'DENY' },
     { key: 'X-Content-Type-Options', value: 'nosniff' },
@@ -37,9 +37,6 @@ function hstsHeader() {
 }
 
 module.exports = {
-  experimental: {
-    serverComponentsExternalPackages: ['undici', 'cheerio'],
-  },
   eslint: {
     ignoreDuringBuilds: true,
   },
@@ -55,19 +52,15 @@ module.exports = {
   async headers() {
     return [
       {
-        source: '/api/stripe/webhook',
-        headers: [...securityHeadersNoCsp(), ...hstsHeader()],
-      },
-      {
-        source: '/((?!api/stripe/webhook).*)',
+        source: '/:path*',
         headers: [
-          ...securityHeadersNoCsp(),
+          ...securityHeaders(),
           ...hstsHeader(),
           { key: 'Content-Security-Policy', value: csp },
         ],
       },
       {
-        source: '/api/((?!stripe/webhook$).*)',
+        source: '/api/:path*',
         headers: [
           { key: 'Access-Control-Allow-Origin', value: corsOrigin },
           {

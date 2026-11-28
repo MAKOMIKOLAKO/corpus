@@ -147,47 +147,38 @@ export async function findExistingGlobalEntry(
   keys: ReturnType<typeof getDeduplicationKeys>,
   opts?: { identifiersOnly?: boolean }
 ): Promise<string | null> {
-  // Priority 1: DOI
-  if (keys.doi) {
-    const found = await prisma.globalEntry.findUnique({
-      where: { doi: keys.doi },
-      select: { id: true }
-    })
-    if (found) return found.id
-  }
-
-  // Priority 2: ISBN
-  if (keys.isbn) {
-    const found = await prisma.globalEntry.findUnique({
-      where: { isbn: keys.isbn },
-      select: { id: true }
-    })
-    if (found) return found.id
-  }
-
   // identifiersOnly: only trust explicit identifiers (DOI/ISBN). Skip the fuzzy
   // title+author+year content hash and URL matching — used for hand-typed manual
   // entries, where a fuzzy match would silently merge a distinct work into an
   // unrelated existing entry.
-  if (opts?.identifiersOnly) return null
+  const fuzzy = !opts?.identifiersOnly
+  const conditions: Array<Record<string, string>> = []
+  if (keys.doi) conditions.push({ doi: keys.doi })
+  if (keys.isbn) conditions.push({ isbn: keys.isbn })
+  if (fuzzy && keys.contentHash) conditions.push({ contentHash: keys.contentHash })
+  if (fuzzy && keys.canonicalUrl) conditions.push({ canonicalUrl: keys.canonicalUrl })
+  if (conditions.length === 0) return null
 
-  // Priority 3: Content hash (covers title+author+year and canonical URL)
-  if (keys.contentHash) {
-    const found = await prisma.globalEntry.findUnique({
-      where: { contentHash: keys.contentHash },
-      select: { id: true }
-    })
-    if (found) return found.id
-  }
+  // Single round-trip instead of one findUnique per key. Every key column is
+  // unique, so at most one row matches each condition; the DOI > ISBN >
+  // contentHash > canonicalUrl priority is then applied in memory.
+  const candidates: Array<{
+    id: string
+    doi: string | null
+    isbn: string | null
+    contentHash: string | null
+    canonicalUrl: string | null
+  }> = await prisma.globalEntry.findMany({
+    where: { OR: conditions },
+    select: { id: true, doi: true, isbn: true, contentHash: true, canonicalUrl: true },
+    take: conditions.length,
+  })
 
-  // Priority 4: Canonical URL directly
-  if (keys.canonicalUrl) {
-    const found = await prisma.globalEntry.findUnique({
-      where: { canonicalUrl: keys.canonicalUrl },
-      select: { id: true }
-    })
-    if (found) return found.id
-  }
+  const match =
+    (keys.doi ? candidates.find((c) => c.doi === keys.doi) : undefined) ??
+    (keys.isbn ? candidates.find((c) => c.isbn === keys.isbn) : undefined) ??
+    (fuzzy && keys.contentHash ? candidates.find((c) => c.contentHash === keys.contentHash) : undefined) ??
+    (fuzzy && keys.canonicalUrl ? candidates.find((c) => c.canonicalUrl === keys.canonicalUrl) : undefined)
 
-  return null
+  return match?.id ?? null
 }

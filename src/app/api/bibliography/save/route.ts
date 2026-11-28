@@ -2,6 +2,9 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prismaWithRetry'
 import { getCurrentUserId } from '@/lib/session'
 
+const ALLOWED_STYLES = ['APA', 'MLA', 'CHICAGO']
+const ALLOWED_ORDERINGS = ['ALPHABETICAL', 'CHRONOLOGICAL', 'SELECTION']
+
 export async function POST(request: NextRequest) {
   try {
     const userId = await getCurrentUserId()
@@ -28,11 +31,19 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'citationStyle and ordering are required' }, { status: 400 })
     }
 
+    if (!ALLOWED_STYLES.includes(citationStyle) || !ALLOWED_ORDERINGS.includes(ordering)) {
+      return NextResponse.json({ error: 'Invalid citationStyle or ordering' }, { status: 400 })
+    }
+
     if (entryIds.length === 0) {
       return NextResponse.json({ error: 'userEntryIds is required' }, { status: 400 })
     }
 
-    const saved = await (prisma as any).generatedBibliography.create({
+    if (entryIds.length > 200) {
+      return NextResponse.json({ error: 'userEntryIds must contain at most 200 ids' }, { status: 400 })
+    }
+
+    const saved = await prisma.generatedBibliography.create({
       data: {
         userId,
         title: title || null,

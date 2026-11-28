@@ -17,10 +17,16 @@ export default function TemporaryUsernameBanner() {
   const isRandomUsername = session?.user?.username?.startsWith('user_');
   const hasNoUsername = !session?.user?.username;
   const shouldShow = isRandomUsername || hasNoUsername;
+  const sessionUserId = session?.user?.id;
 
   // Load dismissal state and check if banner was shown
   useEffect(() => {
-    if (!session) return;
+    if (!sessionUserId) return;
+    // The banner never renders for users with a real username, so skip the status round-trip.
+    if (!shouldShow) {
+      setLoading(false);
+      return;
+    }
 
     // Check if banner was already dismissed from server
     const checkBannerStatus = async () => {
@@ -35,7 +41,7 @@ export default function TemporaryUsernameBanner() {
         }
 
         // Check if username was just changed (not random and banner was shown)
-        if (!session.user.username?.startsWith('user_') && data.bannerShown) {
+        if (!isRandomUsername && data.bannerShown) {
           setUsernameJustChanged(true);
           // Mark banner as dismissed on server since user now has a proper username
           await fetch('/api/user/username-banner-dismiss', { method: 'POST' });
@@ -62,7 +68,7 @@ export default function TemporaryUsernameBanner() {
     };
 
     checkBannerStatus();
-  }, [session, shouldShow]);
+  }, [sessionUserId, shouldShow, isRandomUsername]);
 
   // Handle dismissal
   const handleDismiss = async () => {

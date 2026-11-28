@@ -1,93 +1,50 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
+import dynamic from 'next/dynamic';
 import { useRouter, useParams } from 'next/navigation';
 import Link from 'next/link';
 import { Button } from '@/components/ui/button';
-import { ArrowLeft, Search, Trash2, Eye, Loader2 } from 'lucide-react';
+import { ArrowLeft, Search, Trash2, Loader2 } from 'lucide-react';
 import EntryCard from '@/components/EntryCard';
 import { useScrollPosition } from '@/hooks/useScrollPosition';
 import { useSession } from 'next-auth/react';
 import { toast } from 'sonner';
 import { FlatEntry } from '@/types/entry';
-import BibliographyGenerateDialog from '@/components/BibliographyGenerateDialog';
+
+const loadBibliographyDialog = () => import('@/components/BibliographyGenerateDialog');
+const BibliographyGenerateDialog = dynamic(loadBibliographyDialog, { ssr: false });
 
 interface CollectionEntry extends FlatEntry {
     addedAt: string;
 }
 
-interface CollectionMember {
-    id: string;
-    userId: string;
-    role: 'VIEWER' | 'CONTRIBUTOR' | 'ADMIN';
-    status: 'PENDING' | 'ACCEPTED' | 'DECLINED';
-    invitedAt: string;
-    acceptedAt: string | null;
-    user: {
-        id: string;
-        name: string | null;
-        email: string;
-    };
-}
-
-interface Collection {
+export interface Collection {
     id: string;
     name: string;
     description?: string | null;
-    isPublic?: boolean;
-    publicSlug?: string | null;
-    publicViewCount?: number;
-    publicDescription?: string | null;
     userId?: string | null;
-    metadata?: any;
-    activeAlertCount?: number;
     entries?: CollectionEntry[];
-    members?: CollectionMember[];
     _count: {
         entries: number;
-        members?: number;
     };
 }
 
-export default function CollectionDetailPage() {
+export default function CollectionDetailPage({ initialCollection }: { initialCollection: Collection }) {
     const params = useParams();
     const router = useRouter();
     const { data: session } = useSession();
-    const [collection, setCollection] = useState<Collection | null>(null);
-    const [loading, setLoading] = useState(true);
+    const [collection, setCollection] = useState<Collection | null>(initialCollection);
     const [search, setSearch] = useState('');
     const [removing, setRemoving] = useState<string | null>(null);
     const [deletingCollection, setDeletingCollection] = useState(false);
     const [showBibliographyDialog, setShowBibliographyDialog] = useState(false);
+    const [bibliographyDialogMounted, setBibliographyDialogMounted] = useState(false);
 
     // Use scroll position restoration for collection pages
     if (params?.id) {
         useScrollPosition(`collection-${params.id}`);
     }
-
-    useEffect(() => {
-        if (params?.id) {
-            fetchCollection();
-        }
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [params?.id]);
-
-    const fetchCollection = async () => {
-        try {
-            const response = await fetch(`/api/collections/${params?.id}`);
-            if (response.ok) {
-                const data = await response.json();
-                setCollection(data);
-            } else {
-                console.error('Collection not found');
-                router.push('/collections');
-            }
-        } catch (error) {
-            console.error('Error fetching collection:', error);
-        } finally {
-            setLoading(false);
-        }
-    };
 
     const handleRemoveEntry = async (entryId: string) => {
         if (!entryId || !confirm('Remove this entry from the collection?')) return;
@@ -163,12 +120,9 @@ export default function CollectionDetailPage() {
         if (filteredEntries.length > 200) {
             toast.info('Using the first 200 filtered entries for bibliography generation');
         }
+        setBibliographyDialogMounted(true);
         setShowBibliographyDialog(true);
     };
-
-    if (loading) {
-        return <div className="text-center py-12">Loading collection...</div>;
-    }
 
     if (!collection) {
         return <div className="text-center py-12">Collection not found.</div>;
@@ -194,12 +148,6 @@ export default function CollectionDetailPage() {
                         )}
                         <p className="text-sm text-muted-foreground mt-2">
                             {collection._count.entries} {collection._count.entries === 1 ? 'entry' : 'entries'}
-                            {collection.isPublic && (
-                                <span className="ml-2 inline-flex items-center gap-1">
-                                    <Eye className="w-3 h-3" />
-                                    {collection.publicViewCount || 0} views
-                                </span>
-                            )}
                         </p>
                     </div>
                     <div className="flex items-center gap-2">
@@ -207,6 +155,8 @@ export default function CollectionDetailPage() {
                             variant="outline"
                             size="sm"
                             onClick={openCollectionBibliography}
+                            onMouseEnter={loadBibliographyDialog}
+                            onFocus={loadBibliographyDialog}
                             title={filteredEntries.length < 2 ? 'Need at least 2 entries' : undefined}
                         >
                             Bibliography
@@ -233,12 +183,14 @@ export default function CollectionDetailPage() {
                 </div>
             </div>
 
-            <BibliographyGenerateDialog
-                isOpen={showBibliographyDialog}
-                onClose={() => setShowBibliographyDialog(false)}
-                userEntryIds={bibliographyEntryIds}
-                defaultTitle={collection.name}
-            />
+            {bibliographyDialogMounted && (
+                <BibliographyGenerateDialog
+                    isOpen={showBibliographyDialog}
+                    onClose={() => setShowBibliographyDialog(false)}
+                    userEntryIds={bibliographyEntryIds}
+                    defaultTitle={collection.name}
+                />
+            )}
 
             <div className="flex items-center gap-2 border-b border-border pb-4">
                 <div className="relative flex-1 max-w-sm">

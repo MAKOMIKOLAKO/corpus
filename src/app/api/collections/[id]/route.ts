@@ -1,12 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { Prisma } from '@prisma/client';
-import prisma from '@/lib/prisma';
+import { prisma } from '@/lib/prismaWithRetry';
 import { getCurrentUserId } from '@/lib/session';
-import {
-  canManageCollection,
-  canViewCollection,
-} from '@/lib/collectionPermissions';
-import { userEntryWithGlobal, flattenUserEntry } from '@/lib/entryQueries';
+import { canManageCollection, memberAccessSelect } from '@/lib/collectionPermissions';
+import { getCollectionDetail } from '@/lib/collectionQueries';
 
 export async function GET(
   request: NextRequest,
@@ -14,35 +11,14 @@ export async function GET(
 ) {
   try {
     const userId = await getCurrentUserId();
+    if (!userId) {
+      return NextResponse.json(
+        { error: 'Unauthorized' },
+        { status: 401 }
+      );
+    }
 
-    const collection = await prisma.collection.findUnique({
-      where: { id: params.id },
-      include: {
-        userEntryCollections: {
-          include: {
-            userEntry: {
-              select: userEntryWithGlobal
-            },
-          },
-          orderBy: { addedAt: 'desc' },
-        },
-        members: {
-          include: {
-            user: {
-              select: {
-                id: true,
-                name: true,
-                email: true,
-              },
-            },
-          },
-          orderBy: { invitedAt: 'desc' },
-        },
-        _count: {
-          select: { userEntryCollections: true, members: true },
-        },
-      },
-    } as any);
+    const collection = await getCollectionDetail(params.id, userId);
 
     if (!collection) {
       return NextResponse.json(
@@ -51,46 +27,7 @@ export async function GET(
       );
     }
 
-    if (userId) {
-      if (!canViewCollection(userId, collection)) {
-        return NextResponse.json(
-          { error: 'Not found' },
-          { status: 404 }
-        );
-      }
-    } else if (!collection.isPublic) {
-      return NextResponse.json(
-        { error: 'Unauthorized' },
-        { status: 401 }
-      );
-    }
-
-    const activeAlertCount = await prisma.watchQuery.count({
-      where: {
-        collectionId: collection.id,
-        isActive: true,
-      },
-    });
-
-    const collectionWithRelations = collection as any
-
-    // Transform userEntries to match expected format
-    const transformedCollection = {
-      ...collection,
-      _count: {
-        ...collectionWithRelations._count,
-        entries: collectionWithRelations._count?.userEntryCollections ?? collectionWithRelations.userEntryCollections?.length ?? 0,
-      },
-      entries: collectionWithRelations.userEntryCollections?.map((ue: any) => ({
-        ...flattenUserEntry(ue.userEntry),
-        addedAt: ue.addedAt
-      })) ?? [],
-      userEntryCollections: undefined // Remove the old field
-    };
-
-    return NextResponse.json(
-      { ...transformedCollection, activeAlertCount },
-    );
+    return NextResponse.json(collection);
   } catch (error) {
     console.error('[api/collections/[id] GET]', error);
     return NextResponse.json(
@@ -112,7 +49,7 @@ export async function PATCH(
 
     const existing = await prisma.collection.findUnique({
       where: { id: params.id },
-      include: { members: true },
+      select: { userId: true, isShared: true, members: memberAccessSelect(userId) },
     });
     if (!existing) {
       return NextResponse.json({ error: 'Not found' }, { status: 404 });
@@ -166,7 +103,7 @@ export async function DELETE(
 
     const existing = await prisma.collection.findUnique({
       where: { id: params.id },
-      include: { members: true },
+      select: { userId: true, isShared: true, members: memberAccessSelect(userId) },
     });
     if (!existing) {
       return NextResponse.json({ error: 'Not found' }, { status: 404 });
@@ -179,9 +116,9 @@ export async function DELETE(
       where: { id: params.id },
     });
 
-    if (!existing.isShared) {
+    if (!existing.isShared && existing.userId) {
       await prisma.user.update({
-        where: { id: userId },
+        where: { id: existing.userId },
         data: { personalCollectionsCount: { decrement: 1 } }
       });
     }

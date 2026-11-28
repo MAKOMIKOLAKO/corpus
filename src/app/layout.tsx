@@ -102,7 +102,7 @@ export default async function RootLayout({
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
       </head>
       <body className="antialiased min-h-screen bg-[var(--background)] text-[var(--foreground)]">
-        <NextAuthProvider>
+        <NextAuthProvider session={session}>
           <AppShell session={session}>
             <SkipToMainLink />
             {children}

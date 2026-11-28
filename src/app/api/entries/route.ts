@@ -4,9 +4,9 @@ import { getCurrentUserId } from '@/lib/session';
 import { prisma } from '@/lib/prismaWithRetry';
 import { entryCreateSchema } from '@/lib/validation';
 import { canAddEntry } from '@/lib/plans';
-import { userEntryWithGlobal, flattenUserEntry, buildSearchWhere } from '@/lib/entryQueries';
+import { userEntryWithGlobal, flattenUserEntry } from '@/lib/entryQueries';
+import { queryLibraryEntries } from '@/lib/libraryQuery';
 import { saveEntryForUser } from '@/lib/globalEntryService';
-type ReadingStatus = 'UNREAD' | 'READING' | 'READ' | 'DROPPED';
 const CONTENT_TYPE_VALUES = [
   'PAPER',
   'BOOK',
@@ -24,6 +24,8 @@ function normalizeContentType(value: string | undefined) {
     : 'OTHER';
 }
 
+export const dynamic = 'force-dynamic';
+
 export async function GET(request: NextRequest) {
   try {
     const userId = await getCurrentUserId();
@@ -33,52 +35,20 @@ export async function GET(request: NextRequest) {
 
     const { searchParams } = new URL(request.url);
     const q = searchParams.get('search') || searchParams.get('q');
-    // Kept for backward compatibility: silently ignored.
-    searchParams.get('contentType');
-    const readingStatus = searchParams.get('readingStatus');
     const year = searchParams.get('year');
-    const collectionId = searchParams.get('collectionId');
-    const page = parseInt(searchParams.get('page') ?? '1');
-    const limit = Math.min(parseInt(searchParams.get('limit') ?? '20'), 100);
-    const skip = (page - 1) * limit;
-    const sortBy = searchParams.get('sortBy') ?? 'createdAt';
-    const sortOrder = searchParams.get('sortOrder') ?? 'desc';
 
-    const where = buildSearchWhere(userId, {
+    const result = await queryLibraryEntries(userId, {
       q: q || undefined,
-      readingStatus: readingStatus || undefined,
+      readingStatus: searchParams.get('readingStatus') || undefined,
       year: year ? parseInt(year, 10) : undefined,
-      collectionId: collectionId || undefined
+      collectionId: searchParams.get('collectionId') || undefined,
+      sortBy: searchParams.get('sortBy') ?? 'createdAt',
+      sortOrder: searchParams.get('sortOrder') ?? 'desc',
+      page: parseInt(searchParams.get('page') ?? '1', 10),
+      limit: parseInt(searchParams.get('limit') ?? '20', 10),
     });
 
-    // Build orderBy — sort on UserEntry fields or GlobalEntry fields
-    let orderBy: any = { createdAt: sortOrder };
-    if (sortBy === 'title') {
-      orderBy = { globalEntry: { title: sortOrder } };
-    } else if (sortBy === 'year') {
-      orderBy = { globalEntry: { year: sortOrder } };
-    } else if (sortBy === 'saveCount') {
-      orderBy = { globalEntry: { saveCount: sortOrder } };
-    }
-
-    const [userEntries, total] = await Promise.all([
-      prisma.userEntry.findMany({
-        where,
-        select: userEntryWithGlobal,
-        orderBy,
-        skip,
-        take: limit,
-      }),
-      prisma.userEntry.count({ where })
-    ]);
-
-    return NextResponse.json({
-      entries: userEntries.map(flattenUserEntry),
-      total,
-      page,
-      totalPages: Math.ceil(total / limit),
-      hasMore: skip + limit < total
-    });
+    return NextResponse.json(result);
   } catch (error) {
     console.error('[api/entries GET]', error);
     return NextResponse.json(

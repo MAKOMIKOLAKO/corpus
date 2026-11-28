@@ -12,11 +12,82 @@ import 'server-only';
  */
 
 import { NextAuthOptions } from "next-auth";
+import type { JWT } from "next-auth/jwt";
+import type { Prisma } from "@prisma/client";
 import GoogleProvider from "next-auth/providers/google";
 import CredentialsProvider from "next-auth/providers/credentials";
 import { prisma, withRetry } from "@/lib/prismaWithRetry";
 import { sendVerificationEmail } from "@/lib/email";
 import crypto from "crypto";
+
+// getServerSession() in server components and route handlers cannot persist the
+// re-encoded token, so the jwt callback runs against the cookie's copy on every
+// call. Caching user data in the token (instead of querying in the session
+// callback) bounds DB reads to one per interval per cookie refresh; the client
+// SessionProvider re-issues the cookie on focus/poll, and update() forces a refresh.
+const TOKEN_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
+
+const sessionUserSelect = {
+  id: true,
+  plan: true,
+  subscriptionStatus: true,
+  subscriptionEndsAt: true,
+  username: true,
+  emailVerified: true,
+  passwordHash: true,
+  entriesCount: true,
+  personalCollectionsCount: true,
+  timezone: true,
+} satisfies Prisma.UserSelect;
+
+type SessionUser = Prisma.UserGetPayload<{ select: typeof sessionUserSelect }>;
+
+async function applyUserToToken(token: JWT, dbUser: SessionUser) {
+  let plan = dbUser.plan || 'FREE';
+  // Server-side expiry check as safety net for missed webhook events
+  if (
+    plan === 'PRO' &&
+    dbUser.subscriptionEndsAt &&
+    dbUser.subscriptionEndsAt < new Date() &&
+    dbUser.subscriptionStatus !== 'active'
+  ) {
+    try {
+      await withRetry(() => prisma.user.update({
+        where: { id: dbUser.id },
+        data: { plan: 'FREE' }
+      }));
+      plan = 'FREE';
+    } catch (error) {
+      console.error('Error downgrading expired subscription:', error);
+    }
+  }
+
+  (token as any).userId = dbUser.id;
+  (token as any).plan = plan;
+  (token as any).subscriptionStatus = dbUser.subscriptionStatus ?? null;
+  (token as any).subscriptionEndsAt = dbUser.subscriptionEndsAt ? dbUser.subscriptionEndsAt.toISOString() : null;
+  (token as any).username = dbUser.username ?? null;
+  (token as any).emailVerified = dbUser.emailVerified;
+  // Google-only users (no password) are treated as verified
+  (token as any).needsEmailVerification = Boolean(dbUser.passwordHash) && !dbUser.emailVerified;
+  (token as any).entriesCount = dbUser.entriesCount || 0;
+  (token as any).personalCollectionsCount = dbUser.personalCollectionsCount || 0;
+  (token as any).timezone = dbUser.timezone ?? 'UTC';
+  (token as any).refreshedAt = Date.now();
+}
+
+async function refreshUserToken(token: JWT) {
+  const userId = (token as any).userId as string;
+  const dbUser = await withRetry(() => prisma.user.findUnique({
+    where: { id: userId },
+    select: sessionUserSelect,
+  }));
+  if (dbUser) {
+    await applyUserToToken(token, dbUser);
+  } else {
+    (token as any).refreshedAt = Date.now();
+  }
+}
 
 export const authOptions: NextAuthOptions = {
   providers: [
@@ -105,133 +176,45 @@ export const authOptions: NextAuthOptions = {
               name: (profile?.name ?? token.name ?? null) as string | null,
               username: `user_${Math.random().toString(36).substring(2, 10)}`, // Random username
             },
-            select: {
-              id: true,
-              plan: true,
-              username: true,
-              entriesCount: true,
-              personalCollectionsCount: true,
-            },
-          })) as any;
-          (token as any).userId = dbUser.id;
-          (token as any).plan = dbUser.plan || 'FREE';
-          (token as any).username = dbUser.username ?? null;
-          (token as any).entriesCount = dbUser.entriesCount || 0;
-          (token as any).personalCollectionsCount = dbUser.personalCollectionsCount || 0;
+            select: sessionUserSelect,
+          }));
+          await applyUserToToken(token, dbUser);
         }
       } else if (user?.id) {
         (token as any).userId = user.id;
         try {
-          const dbUser = await withRetry(() => prisma.user.findUnique({
-            where: { id: user.id },
-            select: {
-              username: true,
-              plan: true,
-              emailVerified: true,
-              entriesCount: true,
-              personalCollectionsCount: true
-            }
-          }));
-          if (dbUser) {
-            (token as any).plan = dbUser.plan || 'FREE';
-            (token as any).username = (dbUser as any).username ?? null;
-            (token as any).emailVerified = dbUser.emailVerified;
-            (token as any).entriesCount = dbUser.entriesCount || 0;
-            (token as any).personalCollectionsCount = dbUser.personalCollectionsCount || 0;
-          }
+          await refreshUserToken(token);
         } catch (error) {
           console.error('Error fetching user plan:', error);
           (token as any).plan = 'FREE';
         }
-      }
-      // Re-fetch data when session is updated (trigger === 'update')
-      if (trigger === 'update' && (token as any).userId) {
-        try {
-          const dbUser = await withRetry(() => prisma.user.findUnique({
-            where: { id: (token as any).userId },
-            select: {
-              username: true,
-              plan: true,
-              emailVerified: true,
-              entriesCount: true,
-              personalCollectionsCount: true
-            }
-          }));
-          if (dbUser) {
-            (token as any).username = (dbUser as any).username ?? null;
-            (token as any).plan = dbUser.plan || 'FREE';
-            (token as any).emailVerified = dbUser.emailVerified;
-            (token as any).entriesCount = dbUser.entriesCount || 0;
-            (token as any).personalCollectionsCount = dbUser.personalCollectionsCount || 0;
+      } else if (typeof (token as any).userId === "string") {
+        const refreshedAt = (token as any).refreshedAt;
+        const isStale =
+          typeof refreshedAt !== "number" ||
+          Date.now() - refreshedAt > TOKEN_REFRESH_INTERVAL_MS;
+        if (trigger === 'update' || isStale) {
+          try {
+            await refreshUserToken(token);
+          } catch (error) {
+            console.error('Error refreshing session data:', error);
           }
-        } catch { }
+        }
       }
       return token;
     },
     async session({ session, token }) {
       if (session.user && typeof (token as any).userId === "string") {
-        // Fetch fresh data from database on every session check
-        try {
-          const dbUser = await withRetry(() => prisma.user.findUnique({
-            where: { id: (token as any).userId },
-            select: {
-              id: true,
-              plan: true,
-              subscriptionStatus: true,
-              subscriptionEndsAt: true,
-              username: true,
-              entriesCount: true,
-              personalCollectionsCount: true,
-              timezone: true
-            }
-          }));
-
-          if (dbUser) {
-            // Server-side expiry check as safety net for missed webhook events
-            if (
-              dbUser.plan === 'PRO' &&
-              dbUser.subscriptionEndsAt &&
-              dbUser.subscriptionEndsAt < new Date() &&
-              dbUser.subscriptionStatus !== 'active'
-            ) {
-              // Downgrade expired user to FREE
-              await withRetry(() => prisma.user.update({
-                where: { id: (token as any).userId },
-                data: { plan: 'FREE' }
-              }));
-              dbUser.plan = 'FREE';
-            }
-
-            (session.user as any).id = (token as any).userId;
-            (session.user as any).plan = dbUser.plan || 'FREE';
-            (session.user as any).subscriptionStatus = dbUser.subscriptionStatus;
-            (session.user as any).subscriptionEndsAt = dbUser.subscriptionEndsAt;
-            (session.user as any).emailVerified = (token as any).emailVerified;
-            (session.user as any).username = (token as any).username || null;
-            (session.user as any).entriesCount = dbUser.entriesCount || 0;
-            (session.user as any).personalCollectionsCount = dbUser.personalCollectionsCount || 0;
-            (session.user as any).timezone = dbUser.timezone ?? 'UTC'; // Default to 'UTC' if timezone is not set
-          } else {
-            // Fallback to token data if user not found
-            (session.user as any).id = (token as any).userId;
-            (session.user as any).plan = (token as any).plan || 'FREE';
-            (session.user as any).emailVerified = (token as any).emailVerified;
-            (session.user as any).username = (token as any).username || null;
-            (session.user as any).entriesCount = (token as any).entriesCount || 0;
-            (session.user as any).personalCollectionsCount = (token as any).personalCollectionsCount || 0;
-            (session.user as any).timezone = 'UTC'; // Default to 'UTC' if user is not found in DB
-          }
-        } catch (error) {
-          console.error('Error fetching fresh session data:', error);
-          // Fallback to token data
-          (session.user as any).id = (token as any).userId;
-          (session.user as any).plan = (token as any).plan || 'FREE';
-          (session.user as any).emailVerified = (token as any).emailVerified;
-          (session.user as any).username = (token as any).username || null;
-          (session.user as any).entriesCount = (token as any).entriesCount || 0;
-          (session.user as any).personalCollectionsCount = (token as any).personalCollectionsCount || 0;
-          (session.user as any).timezone = 'UTC'; // Default to 'UTC' on error
-        }
+        (session.user as any).id = (token as any).userId;
+        (session.user as any).plan = (token as any).plan || 'FREE';
+        (session.user as any).subscriptionStatus = (token as any).subscriptionStatus ?? null;
+        (session.user as any).subscriptionEndsAt = (token as any).subscriptionEndsAt ?? null;
+        (session.user as any).emailVerified = (token as any).emailVerified;
+        (session.user as any).needsEmailVerification = Boolean((token as any).needsEmailVerification);
+        (session.user as any).username = (token as any).username || null;
+        (session.user as any).entriesCount = (token as any).entriesCount || 0;
+        (session.user as any).personalCollectionsCount = (token as any).personalCollectionsCount || 0;
+        (session.user as any).timezone = (token as any).timezone ?? 'UTC';
       }
       return session;
     },

@@ -123,7 +123,7 @@ async function userCanCreateEntry(userId: string): Promise<{ ok: true } | { ok: 
 export async function recoverStaleQueueItems(userId: string): Promise<number> {
   const cutoff = new Date(Date.now() - STALE_QUEUE_PROCESSING_TIMEOUT_MS);
 
-  const staleItems = await prisma.queueItem.findMany({
+  const { count } = await prisma.queueItem.updateMany({
     where: {
       userId,
       status: 'PROCESSING',
@@ -135,18 +135,6 @@ export async function recoverStaleQueueItems(userId: string): Promise<number> {
         },
       ],
     },
-    select: { id: true },
-  });
-
-  if (staleItems.length === 0) {
-    return 0;
-  }
-
-  await prisma.queueItem.updateMany({
-    where: {
-      id: { in: staleItems.map((item) => item.id) },
-      status: 'PROCESSING',
-    },
     data: {
       status: 'FAILED',
       errorMessage: 'Processing timed out. Please retry.',
@@ -154,40 +142,47 @@ export async function recoverStaleQueueItems(userId: string): Promise<number> {
     },
   });
 
-  return staleItems.length;
+  return count;
 }
 
 export async function processUserQueue(userId: string): Promise<void> {
   await recoverStaleQueueItems(userId);
 
-  const processingItem = await prisma.queueItem.findFirst({
-    where: { userId, status: 'PROCESSING' },
-  });
+  const [processingItem, pendingItem] = await Promise.all([
+    prisma.queueItem.findFirst({
+      where: { userId, status: 'PROCESSING' },
+      select: { id: true },
+    }),
+    prisma.queueItem.findFirst({
+      where: {
+        userId,
+        status: 'PENDING',
+        inputType: 'URL',
+      },
+      orderBy: [
+        { priority: 'desc' },
+        { createdAt: 'asc' }
+      ],
+      select: { id: true, input: true },
+    }),
+  ]);
 
-  if (processingItem) return;
+  if (processingItem || !pendingItem) return;
 
-  const pendingItem = await prisma.queueItem.findFirst({
-    where: {
-      userId,
-      status: 'PENDING',
-      inputType: 'URL',
-    },
-    orderBy: [
-      { priority: 'desc' },
-      { createdAt: 'asc' }
-    ],
-  });
-
-  if (!pendingItem) return;
-
-  const item = await prisma.queueItem.update({
-    where: { id: pendingItem.id },
+  // Conditional claim: concurrent triggers (POST + GET polling) can pick the same
+  // pending item; only the one whose update matches still-PENDING may process it,
+  // otherwise the URL would be fetched and sent to Gemini twice.
+  const claim = await prisma.queueItem.updateMany({
+    where: { id: pendingItem.id, status: 'PENDING' },
     data: {
       status: 'PROCESSING',
       startedAt: new Date(),
     },
   });
 
+  if (claim.count === 0) return;
+
+  const item = pendingItem;
   const url = item.input;
 
   const failAndContinue = async (errorMessage: string) => {
@@ -202,24 +197,29 @@ export async function processUserQueue(userId: string): Promise<void> {
     await processUserQueue(userId);
   };
 
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 10000);
+  // Check the plan limit before paying for the page fetch and the Gemini call.
+  const limitCheck = await userCanCreateEntry(userId);
+  if (!limitCheck.ok) {
+    await failAndContinue(limitCheck.message);
+    return;
+  }
+
   let html = '';
   try {
+    // The timeout signal also covers reading the body, not just the response headers.
     const response = await fetch(url, {
       headers: {
         'User-Agent': 'Mozilla/5.0 (compatible; Corpus/1.0)',
       },
-      signal: controller.signal,
+      signal: AbortSignal.timeout(10000),
+      cache: 'no-store',
     });
-    clearTimeout(timeoutId);
     if (!response.ok) {
       await failAndContinue('Could not reach that URL');
       return;
     }
     html = await response.text();
   } catch {
-    clearTimeout(timeoutId);
     await failAndContinue('Could not reach that URL');
     return;
   }
@@ -254,6 +254,7 @@ Body text: ${meta.bodyText}`;
     const text = await callGemini(promptText, "You are a web metadata extractor.", 0, true, {
       feature: 'url_metadata_extraction',
       userId,
+      thinkingBudget: 0,
     });
     geminiResult = safeParseJson(text, fallback);
   } catch (err) {
@@ -300,14 +301,8 @@ Body text: ${meta.bodyText}`;
     metadata: {} as Record<string, unknown>,
   };
 
-  const limitCheck = await userCanCreateEntry(userId);
-  if (!limitCheck.ok) {
-    await failAndContinue(limitCheck.message);
-    return;
-  }
-
   try {
-    let userEntry;
+    let userEntry: { id: string; globalEntryId: string | null } | null;
     try {
       const result = await saveEntryForUser(
         userId,
@@ -330,9 +325,7 @@ Body text: ${meta.bodyText}`;
         }
       );
 
-      userEntry = await prisma.userEntry.findUnique({
-        where: { id: result.userEntryId }
-      });
+      userEntry = { id: result.userEntryId, globalEntryId: result.globalEntryId };
     } catch (err: unknown) {
       const code = err && typeof err === 'object' && 'code' in err ? (err as { code: string }).code : '';
       if (code === 'P2002') {
@@ -343,7 +336,8 @@ Body text: ${meta.bodyText}`;
             globalEntry: {
               url: entryPayload.url
             }
-          }
+          },
+          select: { id: true, globalEntryId: true }
         });
         if (!userEntry) {
           throw new Error('Entry already exists but could not be retrieved');

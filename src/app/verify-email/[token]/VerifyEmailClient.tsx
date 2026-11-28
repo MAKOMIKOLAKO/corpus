@@ -3,12 +3,14 @@
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
+import { useSession } from "next-auth/react";
 
 type VerifyState = "loading" | "success" | "error";
 
 export default function VerifyEmailPage() {
   const params = useParams();
   const token = params?.token as string;
+  const { update } = useSession();
 
   const [state, setState] = useState<VerifyState>("loading");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -29,6 +31,8 @@ export default function VerifyEmailPage() {
       .then((data) => {
         if (data.success) {
           setState("success");
+          // Refresh the cached session so the "verify your email" banner clears immediately
+          void update();
         } else {
           setState("error");
           setErrorMsg(data.error || "Verification failed.");

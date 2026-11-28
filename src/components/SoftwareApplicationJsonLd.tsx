@@ -1,5 +1,3 @@
-"use client";
-
 interface SoftwareApplicationJsonLdProps {
   name?: string;
   description?: string;
